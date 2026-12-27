@@ -113,6 +113,8 @@ const REACTIONS = ["😂", "😱", "🔥", "👏", "😎", "🤯", "💀", "❤�
 const GIF_IDS = [
   "plus4", "uno", "haha", "oops", "win", "hurry",
   "wait", "skip", "reverse", "tea", "luck", "fire",
+  "dhora", "kanna", "boss", "ghum", "maf", "palao",
+  "noob", "josh", "bhoy", "sesh", "chup", "kopal",
   // Facebook-style looping video GIFs (mp4 in the client bundle).
   "vlaugh", "vshock", "vwin", "vangry",
 ] as const;

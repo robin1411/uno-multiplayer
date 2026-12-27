@@ -14,9 +14,53 @@ jobs:
         with: {distribution: temurin, java-version: '17'}
       - uses: gradle/actions/setup-gradle@v4
         with: {gradle-version: '8.7'}
-      - name: Generate Android WebView app
+      - name: Generate Android WebView app with premium icon
         run: |
+          python3 -m pip install --quiet pillow
           mkdir -p android/app/src/main/java/com/robin1411/unomultiplayer
+          cat > /tmp/make_icon.py <<'PY'
+          from PIL import Image, ImageDraw, ImageFont
+          import os
+          S=1024
+          img=Image.new('RGBA',(S,S),(0,0,0,0))
+          px=img.load()
+          for y in range(S):
+              t=y/S
+              r=int(18+(190-18)*t); g=int(10+(18-10)*t); b=int(48+(32-48)*t)
+              for x in range(S): px[x,y]=(r,g,b,255)
+          mask=Image.new('L',(S,S),0); ImageDraw.Draw(mask).rounded_rectangle([8,8,S-8,S-8],radius=210,fill=255)
+          out=Image.new('RGBA',(S,S),(0,0,0,0)); out.paste(img,(0,0),mask); img=out
+          d=ImageDraw.Draw(img,'RGBA')
+          d.rounded_rectangle([18,18,S-18,S-18],radius=200,outline=(255,205,64,255),width=14)
+          d.ellipse([-220,-300,620,420],fill=(255,255,255,28))
+          font=lambda n,b=True: ImageFont.truetype('/usr/share/fonts/truetype/dejavu/DejaVuSans-BoldOblique.ttf' if b else '/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf',n)
+          def card(color,label,angle,cx,cy):
+              c=Image.new('RGBA',(360,520),(0,0,0,0)); cd=ImageDraw.Draw(c)
+              cd.rounded_rectangle([14,14,346,506],radius=46,fill=(255,255,255,255))
+              cd.rounded_rectangle([34,34,326,486],radius=36,fill=color+(255,))
+              cd.ellipse([52,120,308,400],fill=(255,255,255,235))
+              cd.text((180,260),label,font=font(120),fill=color+(255,),anchor='mm')
+              cd.text((62,62),label,font=font(44),fill=(255,255,255,255),anchor='mm')
+              c=c.rotate(angle,expand=True,resample=Image.BICUBIC)
+              img.alpha_composite(c,(cx-c.width//2,cy-c.height//2))
+          card((220,32,39),'7',18,300,430)
+          card((245,176,0),'0',6,455,405)
+          card((0,166,81),'S',-6,585,405)
+          card((0,101,189),'+4',-18,725,430)
+          badge=Image.new('RGBA',(760,300),(0,0,0,0)); bd=ImageDraw.Draw(badge)
+          bd.ellipse([10,35,750,265],fill=(10,10,18,255),outline=(255,205,64,255),width=12)
+          bd.text((380,150),'UNO',font=font(150),fill=(255,255,255,255),anchor='mm',stroke_width=3,stroke_fill=(220,32,39,255))
+          badge=badge.rotate(8,expand=True,resample=Image.BICUBIC)
+          img.alpha_composite(badge,((S-badge.width)//2,560))
+          d=ImageDraw.Draw(img,'RGBA')
+          d.text((512,905),'MULTIPLAYER',font=font(58,False),fill=(255,220,90,255),anchor='mm')
+          for name,size in [('mdpi',48),('hdpi',72),('xhdpi',96),('xxhdpi',144),('xxxhdpi',192)]:
+              p=f'android/app/src/main/res/mipmap-{name}'; os.makedirs(p,exist_ok=True)
+              img.resize((size,size),Image.LANCZOS).save(f'{p}/ic_launcher.png')
+              img.resize((size,size),Image.LANCZOS).save(f'{p}/ic_launcher_round.png')
+          img.save('uno-icon.png')
+          PY
+          python3 /tmp/make_icon.py
           cat > android/settings.gradle <<'EOF'
           pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
           dependencyResolutionManagement { repositories { google(); mavenCentral() } }
@@ -31,7 +75,7 @@ jobs:
           android {
             namespace 'com.robin1411.unomultiplayer'
             compileSdk 34
-            defaultConfig { applicationId 'com.robin1411.unomultiplayer'; minSdk 24; targetSdk 34; versionCode 1; versionName '1.0' }
+            defaultConfig { applicationId 'com.robin1411.unomultiplayer'; minSdk 24; targetSdk 34; versionCode 2; versionName '1.1' }
           }
           EOF
           cat > android/app/src/main/AndroidManifest.xml <<'EOF'
@@ -40,7 +84,7 @@ jobs:
             <uses-permission android:name="android.permission.INTERNET" />
             <uses-permission android:name="android.permission.RECORD_AUDIO" />
             <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
-            <application android:label="UNO Multiplayer" android:theme="@android:style/Theme.Material.NoActionBar" android:usesCleartextTraffic="false">
+            <application android:label="UNO Multiplayer" android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher_round" android:theme="@android:style/Theme.Material.NoActionBar" android:usesCleartextTraffic="false">
               <activity android:name=".MainActivity" android:exported="true" android:configChanges="orientation|screenSize|keyboardHidden">
                 <intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent-filter>
               </activity>
@@ -78,6 +122,6 @@ jobs:
         env: {GH_TOKEN: "${{ github.token }}"}
         run: |
           cp android/app/build/outputs/apk/debug/app-debug.apk uno-multiplayer.apk
-          gh release create "apk-${{ github.run_number }}" uno-multiplayer.apk --title "UNO Multiplayer APK ${{ github.run_number }}" --notes "Android WebView APK for https://uno-multiplayer-fimr.onrender.com"
+          gh release create "apk-${{ github.run_number }}" uno-multiplayer.apk uno-icon.png --title "UNO Multiplayer APK ${{ github.run_number }}" --notes "Premium UNO icon. Android WebView APK for https://uno-multiplayer-fimr.onrender.com"
       - uses: actions/upload-artifact@v4
         with: {name: uno-multiplayer-apk, path: uno-multiplayer.apk}

@@ -106,7 +106,7 @@ const db = drizzle(async (sql, params, method) => {
   return { rows };
 });
 
-const BLOB_KEY_RE = /^avatars\/[A-Za-z0-9._-]{8,100}$/;
+const BLOB_KEY_RE = /^(avatars|voice)\/[A-Za-z0-9._-]{8,100}$/;
 function blobPath(key: string): string | null {
   if (!BLOB_KEY_RE.test(key)) return null;
   return join(BLOB_DIR, key);
@@ -144,12 +144,29 @@ const MIME: Record<string, string> = {
   ".js": "text/javascript; charset=utf-8",
   ".css": "text/css; charset=utf-8",
   ".json": "application/json",
+  ".webmanifest": "application/manifest+json",
   ".png": "image/png",
   ".jpg": "image/jpeg",
   ".jpeg": "image/jpeg",
   ".webp": "image/webp",
   ".svg": "image/svg+xml",
   ".ico": "image/x-icon",
+  ".gif": "image/gif",
+  ".webm": "audio/webm",
+  ".m4a": "audio/mp4",
+  ".ogg": "audio/ogg",
+  ".mp3": "audio/mpeg",
+};
+
+// APK + browser together: a bundled APK runs from its own origin
+// (capacitor://localhost) and calls this server cross-origin, so every
+// response carries CORS headers. The game uses no cookies or credentials —
+// identity is the client key in the request body — so "*" is safe here.
+const CORS_HEADERS: Record<string, string> = {
+  "access-control-allow-origin": "*",
+  "access-control-allow-methods": "GET, POST, OPTIONS",
+  "access-control-allow-headers": "content-type, x-request-id",
+  "access-control-max-age": "86400",
 };
 
 function sendJson(res: ServerResponse, status: number, body: unknown) {
@@ -158,6 +175,7 @@ function sendJson(res: ServerResponse, status: number, body: unknown) {
     "content-type": "application/json; charset=utf-8",
     "x-content-type-options": "nosniff",
     "cache-control": "no-store",
+    ...CORS_HEADERS,
   });
   res.end(text);
 }
@@ -227,6 +245,7 @@ function serveFile(res: ServerResponse, path: string, cache: string, extra: Reco
     "content-type": MIME[extname(path).toLowerCase()] ?? "application/octet-stream",
     "x-content-type-options": "nosniff",
     "cache-control": cache,
+    ...CORS_HEADERS,
     ...extra,
   });
   res.end(body);
@@ -236,8 +255,13 @@ const server = createServer((req, res) => {
   const url = new URL(req.url ?? "/", "http://localhost");
   const path = decodeURIComponent(url.pathname);
 
+  if (req.method === "OPTIONS") {
+    res.writeHead(204, CORS_HEADERS);
+    res.end();
+    return;
+  }
   if (path === "/healthz") {
-    res.writeHead(200, { "content-type": "text/plain" });
+    res.writeHead(200, { "content-type": "text/plain", ...CORS_HEADERS });
     res.end("ok");
     return;
   }

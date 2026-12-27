@@ -3,7 +3,7 @@
 // hand plus public table state.
 
 import { defineAction, z, type ActionsModule, type Ctx } from "./space-sdk-shim";
-import { and, desc, eq, gt, inArray, lt } from "drizzle-orm";
+import { and, desc, eq, gt, inArray, lt, ne } from "drizzle-orm";
 import * as schema from "./schema";
 
 // ---------------------------------------------------------------- types
@@ -25,6 +25,11 @@ interface Player {
   score: number;
   wins: number;
   unoArmed: boolean;
+  // True once the player has already gone down to 1 card this round.
+  // With the unoPenaltyOnce rule on, the UNO call (and its penalty) only
+  // applies that first time; after that, playing down to 1 card again
+  // needs no call and no penalty. Rule off: the call is due every time.
+  unoSettled: boolean;
 }
 interface Spectator {
   key: string;
@@ -40,6 +45,7 @@ interface Settings {
   isPublic: boolean;
   drawUntilPlayable: boolean;
   unoPenalty: boolean; // forget UNO at 2 cards -> penalty back to 3 cards
+  unoPenaltyOnce: boolean; // on: that duty/penalty is first time per round only; off: every 2 -> 1
   forcePlay: boolean; // playable card in hand -> must play, cannot draw
   wildFourStrict: boolean; // Wild +4 only when no card of the current color
   botLevel: number; // 1 easy, 2 normal, 3 hard
@@ -82,9 +88,18 @@ interface GameState {
   log: LogEntry[];
   statsRecordedRound: number;
   matchWinnerSeat: number | null;
-  chatSeq: number; // last log event already mirrored into chat as a server message
+  chatSeq: number; // legacy: server messages no longer go to chat; kept for old room JSON
   // Set when this room is a tournament match (1v1, single round decides).
-  tournament: { code: string; matchId: string; entrants: [number, number] } | null;
+  // entered tracks which seats have actually opened the match table: the
+  // turn timer only starts once both players are at the table, so nobody
+  // loses turns (or draws timeout cards) before they even enter.
+  tournament: {
+    code: string;
+    matchId: string;
+    entrants: [number, number];
+    entered?: boolean[];
+    createdAt?: number;
+  } | null;
   tournamentRecorded: boolean;
 }
 
@@ -93,20 +108,14 @@ const COLOR_BN: Record<Color, string> = { R: "লাল", Y: "হলুদ", G: 
 const BOT_NAMES = ["রোবো রানা", "কার্ড কিং", "ঝটপট জসিম", "টার্বো টুনি", "ম্যাজিক মনা", "স্পিডি সুমন"];
 const BOT_AVATARS = ["🤖", "👑", "🦊", "🐼", "🦁", "🐸"];
 const REACTIONS = ["😂", "😱", "🔥", "👏", "😎", "🤯", "💀", "❤️", "👍", "🎉"];
-// Game events the server also posts into the room chat (realtime for everyone).
-const SYSTEM_CHAT_KINDS = new Set([
-  "start",
-  "join",
-  "leave",
-  "uno",
-  "uno-call",
-  "uno-penalty",
-  "win",
-  "match-win",
-  "timeout",
-  "avatar",
-]);
-
+// Built-in animated GIF stickers shipped with the client; chat messages of
+// kind "gif" carry one of these ids as their text.
+const GIF_IDS = [
+  "plus4", "uno", "haha", "oops", "win", "hurry",
+  "wait", "skip", "reverse", "tea", "luck", "fire",
+  // Facebook-style looping video GIFs (mp4 in the client bundle).
+  "vlaugh", "vshock", "vwin", "vangry",
+] as const;
 // ---------------------------------------------------------------- profile level
 // XP comes only from real finished rounds: wins, games played and points.
 const LEVEL_TITLES: [number, string][] = [
@@ -362,8 +371,18 @@ function applyPlay(
 
   // UNO penalty: at 2 cards the player must press the UNO button before
   // playing one away. Forgot? Penalty cards take the hand back to 3 total.
+  // With the unoPenaltyOnce rule on, this duty applies only the FIRST time
+  // a player reaches 1 card in a round: once settled (called or
+  // penalized), going down to 1 card again later in the same round needs
+  // no call and draws no penalty. Rule off: the call (and penalty) is due
+  // every time the hand goes 2 -> 1.
   if (player.hand.length === 1) {
-    if (player.unoArmed) {
+    const firstTimeThisRound = !player.unoSettled;
+    player.unoSettled = true;
+    if (!firstTimeThisRound && state.settings.unoPenaltyOnce) {
+      // Already settled this round and the once-only rule is on: no call
+      // needed, no penalty — even if the button was somehow pressed.
+    } else if (player.unoArmed) {
       // Already announced when the button was pressed — no duplicate.
     } else if (unoCalled) {
       emit(state, "uno", `${player.name}: UNO!`, seat, null);
@@ -633,6 +652,7 @@ function startRound(state: GameState) {
     p.hand = [];
     p.left = p.left && !p.isBot ? p.left : false;
     p.unoArmed = false;
+    p.unoSettled = false;
   }
   for (let i = 0; i < state.settings.cardsPerPlayer; i++) {
     for (const p of state.players) {
@@ -724,6 +744,7 @@ async function loadRoom(ctx: Ctx, code: string): Promise<{ row: RoomRow; state: 
     {
       drawUntilPlayable: false,
       unoPenalty: true,
+      unoPenaltyOnce: true,
       forcePlay: false,
       wildFourStrict: false,
       botLevel: 2,
@@ -757,10 +778,10 @@ async function loadRoom(ctx: Ctx, code: string): Promise<{ row: RoomRow; state: 
   state.matchWinnerSeat ??= null;
   state.tournament ??= null;
   state.tournamentRecorded ??= false;
-  // Old rooms: don't flood chat with events from before server messages existed.
   state.chatSeq ??= state.eventSeq;
   for (const p of state.players) {
     p.unoArmed ??= false;
+    p.unoSettled ??= false;
     p.avatarKey ??= null;
   }
   for (const s of state.spectators) s.avatarKey ??= null;
@@ -773,15 +794,12 @@ const CONFLICT_MSG = "আরেকজন একই সময়ে চাল দ
 // only lands if the stored state is still the one this request loaded.
 // Without this, two simultaneous moves (a play + a bot drive, two settings
 // taps, a timeout + a play) silently overwrite each other and a card move
-// vanishes. Side effects (chat mirror, stats, bracket) run only after the
-// conditional update commits, so a rejected save leaves no trace; their
-// once-only markers are set before stringifying so they persist with it.
+// vanishes. Side effects (stats, bracket) run only after the conditional
+// update commits, so a rejected save leaves no trace; their once-only
+// markers are set before stringifying so they persist with it. Game events
+// surface as on-screen banners/ticker only — never as chat messages.
 async function saveRoom(ctx: Ctx, row: RoomRow, state: GameState) {
   const db = ctx.db<typeof schema>();
-  // Mirror key game events into the room chat as server messages, so every
-  // player sees UNO calls, penalties and wins in realtime talk.
-  const fresh = state.log.filter((e) => e.id > state.chatSeq && SYSTEM_CHAT_KINDS.has(e.kind));
-  state.chatSeq = Math.max(state.chatSeq, state.eventSeq);
   const statsDue =
     state.phase === "finished" && state.statsRecordedRound !== state.round;
   if (statsDue) state.statsRecordedRound = state.round;
@@ -809,20 +827,6 @@ async function saveRoom(ctx: Ctx, row: RoomRow, state: GameState) {
 
   // Committed. Side effects are best-effort from here: throwing now would
   // tell the player their move failed when it actually landed.
-  try {
-    for (const entry of fresh) {
-      await db.insert(schema.messages).values({
-        roomId: row.id,
-        senderKey: "server",
-        name: "সার্ভার",
-        avatar: "📢",
-        text: entry.text,
-        kind: "system",
-      });
-    }
-  } catch {
-    /* chat mirror missed; the game log still has the event */
-  }
   if (statsDue) {
     try {
       await recordStats(ctx, state);
@@ -883,6 +887,7 @@ const settingsSchema = z.object({
   isPublic: z.boolean(),
   drawUntilPlayable: z.boolean(),
   unoPenalty: z.boolean(),
+  unoPenaltyOnce: z.boolean(),
   forcePlay: z.boolean(),
   wildFourStrict: z.boolean(),
   botLevel: z.number(),
@@ -917,7 +922,11 @@ const roomViewSchema = z.object({
   tournament: z
     .object({ code: z.string(), matchId: z.string() })
     .nullable(),
+  // Tournament match where a player has not opened the table yet: the
+  // turn timer has not started.
+  waitingForOpponent: z.boolean(),
   myUnoArmed: z.boolean(),
+  myUnoSettled: z.boolean(),
   spectators: z.array(
     z.object({
       name: z.string(),
@@ -965,6 +974,9 @@ const roomViewSchema = z.object({
       kind: z.string(),
       mine: z.boolean(),
       at: z.number(),
+      // Voice messages only: playable audio URL + recorded length.
+      audioUrl: z.string().nullable(),
+      durationSec: z.number().nullable(),
     }),
   ),
 });
@@ -977,16 +989,34 @@ async function roomView(
   me: string,
 ): Promise<RoomView> {
   const db = ctx.db<typeof schema>();
+  // Chat shows player messages only; legacy "system" rows (old server
+  // announcements) are excluded so they never reappear in the chat box.
   const msgs = await db
     .select()
     .from(schema.messages)
-    .where(eq(schema.messages.roomId, row.id))
+    .where(and(eq(schema.messages.roomId, row.id), ne(schema.messages.kind, "system")))
     .orderBy(desc(schema.messages.id))
     .limit(60);
+  // Voice messages store {"k": blobKey, "d": seconds} as their text.
+  const voiceMeta = new Map<number, { key: string; durationSec: number }>();
+  for (const m of msgs) {
+    if (m.kind !== "voice") continue;
+    try {
+      const parsed = JSON.parse(m.text) as { k?: unknown; d?: unknown };
+      if (typeof parsed.k === "string" && /^voice\/[A-Za-z0-9._-]{8,100}$/.test(parsed.k))
+        voiceMeta.set(m.id, {
+          key: parsed.k,
+          durationSec: typeof parsed.d === "number" ? parsed.d : 0,
+        });
+    } catch {
+      /* malformed voice row renders as a plain bubble */
+    }
+  }
   const urls = await avatarUrls(ctx, [
     ...state.players.map((p) => p.avatarKey),
     ...state.spectators.map((s) => s.avatarKey),
     ...msgs.map((m) => m.avatarKey),
+    ...[...voiceMeta.values()].map((v) => v.key),
   ]);
   const urlFor = (key: string | null | undefined) => (key ? (urls.get(key) ?? null) : null);
   const mySeat = state.players.findIndex((p) => p.key === me);
@@ -1055,7 +1085,12 @@ async function roomView(
     tournament: state.tournament
       ? { code: state.tournament.code, matchId: state.tournament.matchId }
       : null,
+    waitingForOpponent:
+      state.phase === "playing" &&
+      !!state.tournament?.entered &&
+      !state.tournament.entered.every(Boolean),
     myUnoArmed: mePlayer?.unoArmed ?? false,
+    myUnoSettled: mePlayer?.unoSettled ?? false,
     spectators: state.spectators.map((s) => ({
       name: s.name,
       avatar: s.avatar,
@@ -1093,10 +1128,12 @@ async function roomView(
         name: m.name,
         avatar: m.avatar,
         avatarUrl: urlFor(m.avatarKey),
-        text: m.text,
+        text: m.kind === "voice" ? "ভয়েস মেসেজ" : m.text,
         kind: m.kind,
         mine: m.senderKey === me,
         at: m.createdAt.getTime(),
+        audioUrl: voiceMeta.has(m.id) ? urlFor(voiceMeta.get(m.id)?.key) : null,
+        durationSec: voiceMeta.get(m.id)?.durationSec ?? null,
       })),
   };
 }
@@ -1122,6 +1159,7 @@ const settingsInput = z.object({
   isPublic: z.boolean(),
   drawUntilPlayable: z.boolean().default(false),
   unoPenalty: z.boolean().default(true),
+  unoPenaltyOnce: z.boolean().default(true),
   forcePlay: z.boolean().default(false),
   wildFourStrict: z.boolean().default(false),
   botLevel: z.number().int().min(1).max(3).default(2),
@@ -1150,6 +1188,7 @@ function addBot(state: GameState) {
     score: 0,
     wins: 0,
     unoArmed: false,
+    unoSettled: false,
   });
 }
 
@@ -1374,6 +1413,7 @@ const TOURNAMENT_SETTINGS: Settings = {
   isPublic: false,
   drawUntilPlayable: false,
   unoPenalty: true,
+  unoPenaltyOnce: true,
   forcePlay: false,
   wildFourStrict: false,
   botLevel: 2,
@@ -1412,10 +1452,21 @@ async function ensureMatchRoom(
       score: 0,
       wins: 0,
       unoArmed: false,
+      unoSettled: false,
     });
   }
-  state.tournament = { code: tRow.code, matchId: match.id, entrants: [match.a, match.b] };
+  state.tournament = {
+    code: tRow.code,
+    matchId: match.id,
+    entrants: [match.a, match.b],
+    entered: [a.isBot, b.isBot],
+    createdAt: Date.now(),
+  };
   startRound(state);
+  // Timer starts only when both players have opened the table (bots count
+  // as already seated). Until then no deadline, so no timeout can land on
+  // a player who has not entered yet.
+  if (!(a.isBot && b.isBot)) state.turnDeadline = null;
   const hostKey = !a.isBot ? a.key : !b.isBot ? b.key : tRow.hostKey;
   let row: RoomRow | undefined;
   for (let attempt = 0; attempt < 8 && !row; attempt++) {
@@ -1462,6 +1513,19 @@ async function recordTournamentWinner(ctx: Ctx, state: GameState) {
       return; // Tournament already gone; the room result still stands.
     }
   }
+}
+
+// Marks a tournament player as seated at the match table. Once both seats
+// are in, the turn timer starts. Returns true when the state changed and
+// needs saving. Legacy match rooms without entered[] count as both seated.
+function markTournamentEntered(state: GameState, me: string): boolean {
+  if (!state.tournament?.entered || state.phase !== "playing") return false;
+  const seat = state.players.findIndex((p) => p.key === me);
+  if (seat < 0 || state.tournament.entered[seat]) return false;
+  state.tournament.entered[seat] = true;
+  if (state.tournament.entered.every(Boolean) && state.turnDeadline === null)
+    setDeadline(state);
+  return true;
 }
 
 // Drives bot-vs-bot matches a few moves at a time so viewers can watch the
@@ -1511,11 +1575,20 @@ async function advanceTournamentBots(ctx: Ctx, tRow: TournamentRow, t: Tournamen
             botMove(state);
             moves += 1;
           }
-        } else if (state.turnDeadline !== null && now > state.turnDeadline) {
+        } else if (
+          (state.turnDeadline !== null && now > state.turnDeadline) ||
+          // Anti-stall grace: if a player still has not opened the table
+          // 3 minutes after the match room was created, timeouts begin so
+          // the bracket cannot wait forever. Before that, a player who
+          // has not entered yet never loses a turn.
+          (state.turnDeadline === null &&
+            state.tournament?.entered &&
+            !state.tournament.entered.every(Boolean) &&
+            now - (state.tournament.createdAt ?? now) > 180_000)
+        ) {
           // Human match nobody is watching (both left the room screen):
           // resolve the expired turn so the bracket keeps moving instead
-          // of waiting forever. The 30s timer only starts once a player
-          // opens the match room.
+          // of waiting forever.
           applyTimeout(state);
           moves = 1;
         }
@@ -1758,6 +1831,7 @@ export const Actions = {
         score: 0,
         wins: 0,
         unoArmed: false,
+        unoSettled: false,
       });
       const botCount = Math.min(args.bots, args.settings.maxPlayers - 1);
       for (let i = 0; i < botCount; i++) addBot(state);
@@ -1779,7 +1853,6 @@ export const Actions = {
         row = inserted[0];
       }
       if (!row) throw new Error("রুম তৈরি করা গেল না, আবার চেষ্টা করো");
-      // Posts the round-start server message to chat when auto-started.
       await saveRoom(ctx, row, state);
       return { code: row.code, room: await roomView(ctx, row, state, me) };
     },
@@ -1818,6 +1891,7 @@ export const Actions = {
           score: 0,
           wins: 0,
           unoArmed: false,
+          unoSettled: false,
         });
         emit(state, "join", `${args.name} রুমে ঢুকল`, state.players.length - 1, null);
       } else {
@@ -1844,8 +1918,19 @@ export const Actions = {
     async handler(ctx, args) {
       const me = identityKey(ctx, args.clientKey);
       try {
-        const { row, state } = await loadRoom(ctx, args.code);
-        return { room: await roomView(ctx, row, state, me) };
+        const loaded = await loadRoom(ctx, args.code);
+        // Opening the room screen seats a tournament player at the table;
+        // when the second player arrives the turn timer starts. This is
+        // the only write getRoom ever makes, and only on first entry.
+        if (markTournamentEntered(loaded.state, me)) {
+          try {
+            await saveRoom(ctx, loaded.row, loaded.state);
+          } catch {
+            const fresh = await loadRoom(ctx, args.code);
+            return { room: await roomView(ctx, fresh.row, fresh.state, me) };
+          }
+        }
+        return { room: await roomView(ctx, loaded.row, loaded.state, me) };
       } catch {
         return { room: null };
       }
@@ -1860,6 +1945,7 @@ export const Actions = {
       const me = identityKey(ctx, args.clientKey);
       const { row, state } = await loadRoom(ctx, args.code);
       requireHost(row, me);
+      if (state.tournament) throw new Error("টুর্নামেন্ট ম্যাচের সেটিং বদলানো যাবে না");
       if (state.phase === "playing") throw new Error("খেলা চলাকালীন সেটিং বদলানো যাবে না");
       if (args.settings.maxPlayers < state.players.length)
         throw new Error("খেলোয়াড় সংখ্যার চেয়ে কম সিট রাখা যাবে না");
@@ -1880,6 +1966,9 @@ export const Actions = {
       const me = identityKey(ctx, args.clientKey);
       const { row, state } = await loadRoom(ctx, args.code);
       requireHost(row, me);
+      // Removing the opponent from a tournament match would hand the host
+      // a forfeit win — never allowed there.
+      if (state.tournament) throw new Error("টুর্নামেন্ট ম্যাচে খেলোয়াড় সরানো যাবে না");
       const target = state.players[args.seat];
       if (!target) throw new Error("এই সিটে কেউ নেই");
       if (target.key === me) throw new Error("নিজেকে সরানো যাবে না");
@@ -1912,8 +2001,8 @@ export const Actions = {
       const me = identityKey(ctx, args.clientKey);
       const { row, state } = await loadRoom(ctx, args.code);
       requireHost(row, me);
-      if (state.tournament && state.tournamentRecorded)
-        throw new Error("টুর্নামেন্ট ম্যাচ শেষ — টুর্নামেন্ট পেজে ফিরে যাও");
+      if (state.tournament)
+        throw new Error("টুর্নামেন্ট ম্যাচ নিজে নিজেই শুরু হয় — টুর্নামেন্ট পেজে ফিরে যাও");
       if (state.phase === "playing") throw new Error("খেলা ইতিমধ্যে চলছে");
       if (state.players.filter((p) => p.isBot || !p.left).length < 2)
         throw new Error("কমপক্ষে ২ জন লাগবে — কোড দিয়ে বন্ধু ডাকো");
@@ -1925,7 +2014,7 @@ export const Actions = {
 
   playCard: defineAction({
     description:
-      "Plays a card from the caller's hand, with a chosen color for wild cards. UNO only counts via the callUno button press — playing from 2 cards to 1 without it draws the penalty.",
+      "Plays a card from the caller's hand, with a chosen color for wild cards. UNO only counts via the callUno button press — playing from 2 cards to 1 without it draws the penalty. With the unoPenaltyOnce rule on that applies only the first time each round (later times need no call); with it off, every 2-to-1 play needs the call.",
     request: z.object({
       clientKey,
       code: codeInput,
@@ -1955,7 +2044,9 @@ export const Actions = {
       // args.uno is ignored on purpose: the only way to call UNO is
       // pressing the UNO button (callUno arms unoArmed). No reminder is
       // shown at 2 cards, so forgetting and playing is a real mistake
-      // that draws the penalty back to 3 cards.
+      // that draws the penalty back to 3 cards — with the unoPenaltyOnce
+      // rule on, only the first time each round; off, every time (see
+      // unoSettled in applyPlay).
       applyPlay(state, seat, card, args.chosenColor, false);
       await saveRoom(ctx, row, state);
       return { room: await roomView(ctx, row, state, me) };
@@ -2006,7 +2097,7 @@ export const Actions = {
 
   callUno: defineAction({
     description:
-      "Presses the UNO button at exactly 2 cards; without it, playing down to 1 card draws a penalty back to 3 cards. The call is posted to the room chat as a server message.",
+      "Presses the UNO button at exactly 2 cards; without it, playing down to 1 card draws a penalty back to 3 cards. With the unoPenaltyOnce rule on that applies only the first time each round; with it off, the call is needed every time.",
     request: z.object({ clientKey, code: codeInput }),
     response: z.object({ room: roomViewSchema }),
     async handler(ctx, args) {
@@ -2018,6 +2109,11 @@ export const Actions = {
       if (state.phase !== "playing") throw new Error("খেলা চলছে না");
       if (player.hand.length !== 2)
         throw new Error(`UNO বাটন শুধু ২ কার্ড বাকি থাকলে চাপা যায় — তোমার হাতে এখন ${player.hand.length} কার্ড`);
+      // Once-only rule on and already settled this round: no call needed
+      // again, so a stray press announces nothing.
+      if (player.unoSettled && state.settings.unoPenaltyOnce) {
+        return { room: await roomView(ctx, row, state, me) };
+      }
       if (!player.unoArmed) {
         player.unoArmed = true;
         emit(state, "uno-call", `${player.name}: UNO! (২ কার্ড বাকি)`, seat, null);
@@ -2113,6 +2209,101 @@ export const Actions = {
         avatarKey: sender.avatarKey ?? null,
         text: args.emoji,
         kind: "reaction",
+      });
+      ctx.invalidateQueries();
+      return { room: await roomView(ctx, row, state, me) };
+    },
+  }),
+
+  sendGif: defineAction({
+    description: "Sends one of the built-in animated GIF stickers to the room chat.",
+    request: z.object({ clientKey, code: codeInput, gifId: z.enum(GIF_IDS) }),
+    response: z.object({ room: roomViewSchema }),
+    async handler(ctx, args) {
+      const me = identityKey(ctx, args.clientKey);
+      const { row, state } = await loadRoom(ctx, args.code);
+      const sender =
+        state.players.find((p) => p.key === me) ?? state.spectators.find((s) => s.key === me);
+      if (!sender) throw new Error("আগে রুমে যোগ দাও");
+      const db = ctx.db<typeof schema>();
+      await db.insert(schema.messages).values({
+        roomId: row.id,
+        senderKey: me,
+        name: sender.name,
+        avatar: sender.avatar,
+        avatarKey: sender.avatarKey ?? null,
+        text: args.gifId,
+        kind: "gif",
+      });
+      ctx.invalidateQueries();
+      return { room: await roomView(ctx, row, state, me) };
+    },
+  }),
+
+  sendVoice: defineAction({
+    description:
+      "Sends a recorded voice message (max ~60 seconds) to the room chat; the audio is stored as a blob and played back from the chat bubble.",
+    request: z.object({
+      clientKey,
+      code: codeInput,
+      dataBase64: z.string().min(100).max(2_400_000),
+      mimeType: z.enum(["audio/webm", "audio/mp4", "audio/ogg", "audio/mpeg"]),
+      durationSec: z.number().min(0).max(65),
+    }),
+    response: z.object({ room: roomViewSchema }),
+    async handler(ctx, args) {
+      const me = identityKey(ctx, args.clientKey);
+      const { row, state } = await loadRoom(ctx, args.code);
+      const sender =
+        state.players.find((p) => p.key === me) ?? state.spectators.find((s) => s.key === me);
+      if (!sender) throw new Error("আগে রুমে যোগ দাও");
+      let bytes: Uint8Array;
+      try {
+        const binary = atob(args.dataBase64);
+        bytes = Uint8Array.from(binary, (ch) => ch.charCodeAt(0));
+      } catch {
+        throw new Error("ভয়েসটা পড়া গেল না — আবার রেকর্ড করো");
+      }
+      if (bytes.length < 100 || bytes.length > 1_800_000)
+        throw new Error("ভয়েস মেসেজটা বেশি বড় — ছোট করে রেকর্ড করো");
+      // The claimed mime type must match the actual file signature.
+      const isWebm =
+        bytes[0] === 0x1a && bytes[1] === 0x45 && bytes[2] === 0xdf && bytes[3] === 0xa3;
+      const isOgg =
+        bytes[0] === 0x4f && bytes[1] === 0x67 && bytes[2] === 0x67 && bytes[3] === 0x53;
+      const isMp4 =
+        bytes[4] === 0x66 && bytes[5] === 0x74 && bytes[6] === 0x79 && bytes[7] === 0x70;
+      const isMp3 =
+        (bytes[0] === 0x49 && bytes[1] === 0x44 && bytes[2] === 0x33) ||
+        (bytes[0] === 0xff && (bytes[1] ?? 0) >= 0xe0);
+      const signatureOk =
+        args.mimeType === "audio/webm"
+          ? isWebm
+          : args.mimeType === "audio/ogg"
+            ? isOgg
+            : args.mimeType === "audio/mp4"
+              ? isMp4
+              : isMp3;
+      if (!signatureOk) throw new Error("এটা আসল ভয়েস রেকর্ডিং মনে হচ্ছে না — আবার রেকর্ড করো");
+      const ext =
+        args.mimeType === "audio/mp4"
+          ? "m4a"
+          : args.mimeType === "audio/ogg"
+            ? "ogg"
+            : args.mimeType === "audio/mpeg"
+              ? "mp3"
+              : "webm";
+      const key = `voice/${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}.${ext}`;
+      await ctx.blobs.put(key, bytes, { contentType: args.mimeType });
+      const db = ctx.db<typeof schema>();
+      await db.insert(schema.messages).values({
+        roomId: row.id,
+        senderKey: me,
+        name: sender.name,
+        avatar: sender.avatar,
+        avatarKey: sender.avatarKey ?? null,
+        text: JSON.stringify({ k: key, d: Math.round(args.durationSec * 10) / 10 }),
+        kind: "voice",
       });
       ctx.invalidateQueries();
       return { room: await roomView(ctx, row, state, me) };
@@ -2432,6 +2623,13 @@ export const Actions = {
       if (myEntrant !== match.a && myEntrant !== match.b && !match.roomCode)
         throw new Error("ম্যাচ এখনো শুরু হয়নি — খেলোয়াড়রা ঢুকলেই শুরু হবে");
       const { row, state } = await ensureMatchRoom(ctx, tRow, t, match);
+      if (markTournamentEntered(state, me)) {
+        try {
+          await saveRoom(ctx, row, state);
+        } catch {
+          /* a concurrent entry already saved; the room poll reconciles */
+        }
+      }
       return { code: row.code, room: await roomView(ctx, row, state, me) };
     },
   }),

@@ -8287,18 +8287,24 @@ var COLOR_BN = { R: "লাল", Y: "হলুদ", G: "সবুজ", B: "ন�
 var BOT_NAMES = ["রোবো রানা", "কার্ড কিং", "ঝটপট জসিম", "টার্বো টুনি", "ম্যাজিক মনা", "স্পিডি সুমন"];
 var BOT_AVATARS = ["\uD83E\uDD16", "\uD83D\uDC51", "\uD83E\uDD8A", "\uD83D\uDC3C", "\uD83E\uDD81", "\uD83D\uDC38"];
 var REACTIONS = ["\uD83D\uDE02", "\uD83D\uDE31", "\uD83D\uDD25", "\uD83D\uDC4F", "\uD83D\uDE0E", "\uD83E\uDD2F", "\uD83D\uDC80", "❤️", "\uD83D\uDC4D", "\uD83C\uDF89"];
-var SYSTEM_CHAT_KINDS = new Set([
-  "start",
-  "join",
-  "leave",
+var GIF_IDS = [
+  "plus4",
   "uno",
-  "uno-call",
-  "uno-penalty",
+  "haha",
+  "oops",
   "win",
-  "match-win",
-  "timeout",
-  "avatar"
-]);
+  "hurry",
+  "wait",
+  "skip",
+  "reverse",
+  "tea",
+  "luck",
+  "fire",
+  "vlaugh",
+  "vshock",
+  "vwin",
+  "vangry"
+];
 var LEVEL_TITLES = [
   [1, "নতুন খেলোয়াড়"],
   [3, "কার্ড শিকারি"],
@@ -8511,7 +8517,9 @@ function applyPlay(state, seat, card, chosenColor, unoCalled) {
   const colorNote = card.c === "W" ? ` → ${COLOR_BN[state.currentColor]}` : "";
   emit(state, "play", `${player.name} খেলল ${cardLabel(card)}${colorNote}`, seat, card);
   if (player.hand.length === 1) {
-    if (player.unoArmed) {} else if (unoCalled) {
+    const firstTimeThisRound = !player.unoSettled;
+    player.unoSettled = true;
+    if (!firstTimeThisRound && state.settings.unoPenaltyOnce) {} else if (player.unoArmed) {} else if (unoCalled) {
       emit(state, "uno", `${player.name}: UNO!`, seat, null);
     } else if (!state.settings.unoPenalty) {} else {
       drawCards(state, player, 2);
@@ -8748,6 +8756,7 @@ function startRound(state) {
     p.hand = [];
     p.left = p.left && !p.isBot ? p.left : false;
     p.unoArmed = false;
+    p.unoSettled = false;
   }
   for (let i = 0;i < state.settings.cardsPerPlayer; i++) {
     for (const p of state.players) {
@@ -8818,6 +8827,7 @@ async function loadRoom(ctx, code) {
   state.settings = Object.assign({
     drawUntilPlayable: false,
     unoPenalty: true,
+    unoPenaltyOnce: true,
     forcePlay: false,
     wildFourStrict: false,
     botLevel: 2,
@@ -8846,6 +8856,7 @@ async function loadRoom(ctx, code) {
   state.chatSeq ??= state.eventSeq;
   for (const p of state.players) {
     p.unoArmed ??= false;
+    p.unoSettled ??= false;
     p.avatarKey ??= null;
   }
   for (const s of state.spectators)
@@ -8855,8 +8866,6 @@ async function loadRoom(ctx, code) {
 var CONFLICT_MSG = "আরেকজন একই সময়ে চাল দিয়েছে — স্ক্রিন আপডেট হচ্ছে, আবার চেষ্টা করো";
 async function saveRoom(ctx, row, state) {
   const db = ctx.db();
-  const fresh = state.log.filter((e) => e.id > state.chatSeq && SYSTEM_CHAT_KINDS.has(e.kind));
-  state.chatSeq = Math.max(state.chatSeq, state.eventSeq);
   const statsDue = state.phase === "finished" && state.statsRecordedRound !== state.round;
   if (statsDue)
     state.statsRecordedRound = state.round;
@@ -8874,18 +8883,6 @@ async function saveRoom(ctx, row, state) {
     throw new Error(CONFLICT_MSG);
   row.state = nextState;
   row.phase = state.phase;
-  try {
-    for (const entry of fresh) {
-      await db.insert(messages).values({
-        roomId: row.id,
-        senderKey: "server",
-        name: "সার্ভার",
-        avatar: "\uD83D\uDCE2",
-        text: entry.text,
-        kind: "system"
-      });
-    }
-  } catch {}
   if (statsDue) {
     try {
       await recordStats(ctx, state);
@@ -8931,6 +8928,7 @@ var settingsSchema = object({
   isPublic: boolean2(),
   drawUntilPlayable: boolean2(),
   unoPenalty: boolean2(),
+  unoPenaltyOnce: boolean2(),
   forcePlay: boolean2(),
   wildFourStrict: boolean2(),
   botLevel: number2(),
@@ -8961,7 +8959,9 @@ var roomViewSchema = object({
   })),
   voice: array(object({ seat: number2(), muted: boolean2() })),
   tournament: object({ code: string2(), matchId: string2() }).nullable(),
+  waitingForOpponent: boolean2(),
   myUnoArmed: boolean2(),
+  myUnoSettled: boolean2(),
   spectators: array(object({
     name: string2(),
     avatar: string2(),
@@ -9003,16 +9003,32 @@ var roomViewSchema = object({
     text: string2(),
     kind: string2(),
     mine: boolean2(),
-    at: number2()
+    at: number2(),
+    audioUrl: string2().nullable(),
+    durationSec: number2().nullable()
   }))
 });
 async function roomView(ctx, row, state, me) {
   const db = ctx.db();
-  const msgs = await db.select().from(messages).where(eq(messages.roomId, row.id)).orderBy(desc(messages.id)).limit(60);
+  const msgs = await db.select().from(messages).where(and(eq(messages.roomId, row.id), ne(messages.kind, "system"))).orderBy(desc(messages.id)).limit(60);
+  const voiceMeta = new Map;
+  for (const m of msgs) {
+    if (m.kind !== "voice")
+      continue;
+    try {
+      const parsed = JSON.parse(m.text);
+      if (typeof parsed.k === "string" && /^voice\/[A-Za-z0-9._-]{8,100}$/.test(parsed.k))
+        voiceMeta.set(m.id, {
+          key: parsed.k,
+          durationSec: typeof parsed.d === "number" ? parsed.d : 0
+        });
+    } catch {}
+  }
   const urls = await avatarUrls(ctx, [
     ...state.players.map((p) => p.avatarKey),
     ...state.spectators.map((s) => s.avatarKey),
-    ...msgs.map((m) => m.avatarKey)
+    ...msgs.map((m) => m.avatarKey),
+    ...[...voiceMeta.values()].map((v) => v.key)
   ]);
   const urlFor = (key) => key ? urls.get(key) ?? null : null;
   const mySeat = state.players.findIndex((p) => p.key === me);
@@ -9064,7 +9080,9 @@ async function roomView(ctx, row, state, me) {
     })),
     voice: [...voiceBySeat.values()].sort((a, b) => a.seat - b.seat),
     tournament: state.tournament ? { code: state.tournament.code, matchId: state.tournament.matchId } : null,
+    waitingForOpponent: state.phase === "playing" && !!state.tournament?.entered && !state.tournament.entered.every(Boolean),
     myUnoArmed: mePlayer?.unoArmed ?? false,
+    myUnoSettled: mePlayer?.unoSettled ?? false,
     spectators: state.spectators.map((s) => ({
       name: s.name,
       avatar: s.avatar,
@@ -9096,10 +9114,12 @@ async function roomView(ctx, row, state, me) {
       name: m.name,
       avatar: m.avatar,
       avatarUrl: urlFor(m.avatarKey),
-      text: m.text,
+      text: m.kind === "voice" ? "ভয়েস মেসেজ" : m.text,
       kind: m.kind,
       mine: m.senderKey === me,
-      at: m.createdAt.getTime()
+      at: m.createdAt.getTime(),
+      audioUrl: voiceMeta.has(m.id) ? urlFor(voiceMeta.get(m.id)?.key) : null,
+      durationSec: voiceMeta.get(m.id)?.durationSec ?? null
     }))
   };
 }
@@ -9122,6 +9142,7 @@ var settingsInput = object({
   isPublic: boolean2(),
   drawUntilPlayable: boolean2().default(false),
   unoPenalty: boolean2().default(true),
+  unoPenaltyOnce: boolean2().default(true),
   forcePlay: boolean2().default(false),
   wildFourStrict: boolean2().default(false),
   botLevel: number2().int().min(1).max(3).default(2),
@@ -9148,7 +9169,8 @@ function addBot(state) {
     hand: [],
     score: 0,
     wins: 0,
-    unoArmed: false
+    unoArmed: false,
+    unoSettled: false
   });
 }
 function requireHost(row, me) {
@@ -9304,6 +9326,7 @@ var TOURNAMENT_SETTINGS = {
   isPublic: false,
   drawUntilPlayable: false,
   unoPenalty: true,
+  unoPenaltyOnce: true,
   forcePlay: false,
   wildFourStrict: false,
   botLevel: 2,
@@ -9334,11 +9357,20 @@ async function ensureMatchRoom(ctx, tRow, t, match) {
       hand: [],
       score: 0,
       wins: 0,
-      unoArmed: false
+      unoArmed: false,
+      unoSettled: false
     });
   }
-  state.tournament = { code: tRow.code, matchId: match.id, entrants: [match.a, match.b] };
+  state.tournament = {
+    code: tRow.code,
+    matchId: match.id,
+    entrants: [match.a, match.b],
+    entered: [a.isBot, b.isBot],
+    createdAt: Date.now()
+  };
   startRound(state);
+  if (!(a.isBot && b.isBot))
+    state.turnDeadline = null;
   const hostKey = !a.isBot ? a.key : !b.isBot ? b.key : tRow.hostKey;
   let row;
   for (let attempt = 0;attempt < 8 && !row; attempt++) {
@@ -9381,6 +9413,17 @@ async function recordTournamentWinner(ctx, state) {
     }
   }
 }
+function markTournamentEntered(state, me) {
+  if (!state.tournament?.entered || state.phase !== "playing")
+    return false;
+  const seat = state.players.findIndex((p) => p.key === me);
+  if (seat < 0 || state.tournament.entered[seat])
+    return false;
+  state.tournament.entered[seat] = true;
+  if (state.tournament.entered.every(Boolean) && state.turnDeadline === null)
+    setDeadline(state);
+  return true;
+}
 async function advanceTournamentBots(ctx, tRow, t) {
   if (t.phase !== "playing")
     return;
@@ -9421,7 +9464,7 @@ async function advanceTournamentBots(ctx, tRow, t) {
             botMove(state);
             moves += 1;
           }
-        } else if (state.turnDeadline !== null && now > state.turnDeadline) {
+        } else if (state.turnDeadline !== null && now > state.turnDeadline || state.turnDeadline === null && state.tournament?.entered && !state.tournament.entered.every(Boolean) && now - (state.tournament.createdAt ?? now) > 180000) {
           applyTimeout(state);
           moves = 1;
         }
@@ -9623,7 +9666,8 @@ var Actions = {
         hand: [],
         score: 0,
         wins: 0,
-        unoArmed: false
+        unoArmed: false,
+        unoSettled: false
       });
       const botCount = Math.min(args.bots, args.settings.maxPlayers - 1);
       for (let i = 0;i < botCount; i++)
@@ -9679,7 +9723,8 @@ var Actions = {
           hand: [],
           score: 0,
           wins: 0,
-          unoArmed: false
+          unoArmed: false,
+          unoSettled: false
         });
         emit(state, "join", `${args.name} রুমে ঢুকল`, state.players.length - 1, null);
       } else {
@@ -9705,8 +9750,16 @@ var Actions = {
     async handler(ctx, args) {
       const me = identityKey(ctx, args.clientKey);
       try {
-        const { row, state } = await loadRoom(ctx, args.code);
-        return { room: await roomView(ctx, row, state, me) };
+        const loaded = await loadRoom(ctx, args.code);
+        if (markTournamentEntered(loaded.state, me)) {
+          try {
+            await saveRoom(ctx, loaded.row, loaded.state);
+          } catch {
+            const fresh = await loadRoom(ctx, args.code);
+            return { room: await roomView(ctx, fresh.row, fresh.state, me) };
+          }
+        }
+        return { room: await roomView(ctx, loaded.row, loaded.state, me) };
       } catch {
         return { room: null };
       }
@@ -9720,6 +9773,8 @@ var Actions = {
       const me = identityKey(ctx, args.clientKey);
       const { row, state } = await loadRoom(ctx, args.code);
       requireHost(row, me);
+      if (state.tournament)
+        throw new Error("টুর্নামেন্ট ম্যাচের সেটিং বদলানো যাবে না");
       if (state.phase === "playing")
         throw new Error("খেলা চলাকালীন সেটিং বদলানো যাবে না");
       if (args.settings.maxPlayers < state.players.length)
@@ -9737,6 +9792,8 @@ var Actions = {
       const me = identityKey(ctx, args.clientKey);
       const { row, state } = await loadRoom(ctx, args.code);
       requireHost(row, me);
+      if (state.tournament)
+        throw new Error("টুর্নামেন্ট ম্যাচে খেলোয়াড় সরানো যাবে না");
       const target = state.players[args.seat];
       if (!target)
         throw new Error("এই সিটে কেউ নেই");
@@ -9762,8 +9819,8 @@ var Actions = {
       const me = identityKey(ctx, args.clientKey);
       const { row, state } = await loadRoom(ctx, args.code);
       requireHost(row, me);
-      if (state.tournament && state.tournamentRecorded)
-        throw new Error("টুর্নামেন্ট ম্যাচ শেষ — টুর্নামেন্ট পেজে ফিরে যাও");
+      if (state.tournament)
+        throw new Error("টুর্নামেন্ট ম্যাচ নিজে নিজেই শুরু হয় — টুর্নামেন্ট পেজে ফিরে যাও");
       if (state.phase === "playing")
         throw new Error("খেলা ইতিমধ্যে চলছে");
       if (state.players.filter((p) => p.isBot || !p.left).length < 2)
@@ -9774,7 +9831,7 @@ var Actions = {
     }
   }),
   playCard: defineAction({
-    description: "Plays a card from the caller's hand, with a chosen color for wild cards. UNO only counts via the callUno button press — playing from 2 cards to 1 without it draws the penalty.",
+    description: "Plays a card from the caller's hand, with a chosen color for wild cards. UNO only counts via the callUno button press — playing from 2 cards to 1 without it draws the penalty. With the unoPenaltyOnce rule on that applies only the first time each round (later times need no call); with it off, every 2-to-1 play needs the call.",
     request: object({
       clientKey,
       code: codeInput,
@@ -9853,7 +9910,7 @@ var Actions = {
     }
   }),
   callUno: defineAction({
-    description: "Presses the UNO button at exactly 2 cards; without it, playing down to 1 card draws a penalty back to 3 cards. The call is posted to the room chat as a server message.",
+    description: "Presses the UNO button at exactly 2 cards; without it, playing down to 1 card draws a penalty back to 3 cards. With the unoPenaltyOnce rule on that applies only the first time each round; with it off, the call is needed every time.",
     request: object({ clientKey, code: codeInput }),
     response: object({ room: roomViewSchema }),
     async handler(ctx, args) {
@@ -9867,6 +9924,9 @@ var Actions = {
         throw new Error("খেলা চলছে না");
       if (player.hand.length !== 2)
         throw new Error(`UNO বাটন শুধু ২ কার্ড বাকি থাকলে চাপা যায় — তোমার হাতে এখন ${player.hand.length} কার্ড`);
+      if (player.unoSettled && state.settings.unoPenaltyOnce) {
+        return { room: await roomView(ctx, row, state, me) };
+      }
       if (!player.unoArmed) {
         player.unoArmed = true;
         emit(state, "uno-call", `${player.name}: UNO! (২ কার্ড বাকি)`, seat, null);
@@ -9950,6 +10010,79 @@ var Actions = {
         avatarKey: sender.avatarKey ?? null,
         text: args.emoji,
         kind: "reaction"
+      });
+      ctx.invalidateQueries();
+      return { room: await roomView(ctx, row, state, me) };
+    }
+  }),
+  sendGif: defineAction({
+    description: "Sends one of the built-in animated GIF stickers to the room chat.",
+    request: object({ clientKey, code: codeInput, gifId: _enum(GIF_IDS) }),
+    response: object({ room: roomViewSchema }),
+    async handler(ctx, args) {
+      const me = identityKey(ctx, args.clientKey);
+      const { row, state } = await loadRoom(ctx, args.code);
+      const sender = state.players.find((p) => p.key === me) ?? state.spectators.find((s) => s.key === me);
+      if (!sender)
+        throw new Error("আগে রুমে যোগ দাও");
+      const db = ctx.db();
+      await db.insert(messages).values({
+        roomId: row.id,
+        senderKey: me,
+        name: sender.name,
+        avatar: sender.avatar,
+        avatarKey: sender.avatarKey ?? null,
+        text: args.gifId,
+        kind: "gif"
+      });
+      ctx.invalidateQueries();
+      return { room: await roomView(ctx, row, state, me) };
+    }
+  }),
+  sendVoice: defineAction({
+    description: "Sends a recorded voice message (max ~60 seconds) to the room chat; the audio is stored as a blob and played back from the chat bubble.",
+    request: object({
+      clientKey,
+      code: codeInput,
+      dataBase64: string2().min(100).max(2400000),
+      mimeType: _enum(["audio/webm", "audio/mp4", "audio/ogg", "audio/mpeg"]),
+      durationSec: number2().min(0).max(65)
+    }),
+    response: object({ room: roomViewSchema }),
+    async handler(ctx, args) {
+      const me = identityKey(ctx, args.clientKey);
+      const { row, state } = await loadRoom(ctx, args.code);
+      const sender = state.players.find((p) => p.key === me) ?? state.spectators.find((s) => s.key === me);
+      if (!sender)
+        throw new Error("আগে রুমে যোগ দাও");
+      let bytes;
+      try {
+        const binary = atob(args.dataBase64);
+        bytes = Uint8Array.from(binary, (ch) => ch.charCodeAt(0));
+      } catch {
+        throw new Error("ভয়েসটা পড়া গেল না — আবার রেকর্ড করো");
+      }
+      if (bytes.length < 100 || bytes.length > 1800000)
+        throw new Error("ভয়েস মেসেজটা বেশি বড় — ছোট করে রেকর্ড করো");
+      const isWebm = bytes[0] === 26 && bytes[1] === 69 && bytes[2] === 223 && bytes[3] === 163;
+      const isOgg = bytes[0] === 79 && bytes[1] === 103 && bytes[2] === 103 && bytes[3] === 83;
+      const isMp4 = bytes[4] === 102 && bytes[5] === 116 && bytes[6] === 121 && bytes[7] === 112;
+      const isMp3 = bytes[0] === 73 && bytes[1] === 68 && bytes[2] === 51 || bytes[0] === 255 && (bytes[1] ?? 0) >= 224;
+      const signatureOk = args.mimeType === "audio/webm" ? isWebm : args.mimeType === "audio/ogg" ? isOgg : args.mimeType === "audio/mp4" ? isMp4 : isMp3;
+      if (!signatureOk)
+        throw new Error("এটা আসল ভয়েস রেকর্ডিং মনে হচ্ছে না — আবার রেকর্ড করো");
+      const ext = args.mimeType === "audio/mp4" ? "m4a" : args.mimeType === "audio/ogg" ? "ogg" : args.mimeType === "audio/mpeg" ? "mp3" : "webm";
+      const key = `voice/${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}.${ext}`;
+      await ctx.blobs.put(key, bytes, { contentType: args.mimeType });
+      const db = ctx.db();
+      await db.insert(messages).values({
+        roomId: row.id,
+        senderKey: me,
+        name: sender.name,
+        avatar: sender.avatar,
+        avatarKey: sender.avatarKey ?? null,
+        text: JSON.stringify({ k: key, d: Math.round(args.durationSec * 10) / 10 }),
+        kind: "voice"
       });
       ctx.invalidateQueries();
       return { room: await roomView(ctx, row, state, me) };
@@ -10241,6 +10374,11 @@ var Actions = {
       if (myEntrant !== match.a && myEntrant !== match.b && !match.roomCode)
         throw new Error("ম্যাচ এখনো শুরু হয়নি — খেলোয়াড়রা ঢুকলেই শুরু হবে");
       const { row, state } = await ensureMatchRoom(ctx, tRow, t, match);
+      if (markTournamentEntered(state, me)) {
+        try {
+          await saveRoom(ctx, row, state);
+        } catch {}
+      }
       return { code: row.code, room: await roomView(ctx, row, state, me) };
     }
   }),
@@ -10415,7 +10553,7 @@ var db = drizzle(async (sql, params, method) => {
     return { rows: rows[0] ?? [] };
   return { rows };
 });
-var BLOB_KEY_RE = /^avatars\/[A-Za-z0-9._-]{8,100}$/;
+var BLOB_KEY_RE = /^(avatars|voice)\/[A-Za-z0-9._-]{8,100}$/;
 function blobPath(key) {
   if (!BLOB_KEY_RE.test(key))
     return null;
@@ -10449,19 +10587,32 @@ var MIME = {
   ".js": "text/javascript; charset=utf-8",
   ".css": "text/css; charset=utf-8",
   ".json": "application/json",
+  ".webmanifest": "application/manifest+json",
   ".png": "image/png",
   ".jpg": "image/jpeg",
   ".jpeg": "image/jpeg",
   ".webp": "image/webp",
   ".svg": "image/svg+xml",
-  ".ico": "image/x-icon"
+  ".ico": "image/x-icon",
+  ".gif": "image/gif",
+  ".webm": "audio/webm",
+  ".m4a": "audio/mp4",
+  ".ogg": "audio/ogg",
+  ".mp3": "audio/mpeg"
+};
+var CORS_HEADERS = {
+  "access-control-allow-origin": "*",
+  "access-control-allow-methods": "GET, POST, OPTIONS",
+  "access-control-allow-headers": "content-type, x-request-id",
+  "access-control-max-age": "86400"
 };
 function sendJson(res, status, body) {
   const text = JSON.stringify(body);
   res.writeHead(status, {
     "content-type": "application/json; charset=utf-8",
     "x-content-type-options": "nosniff",
-    "cache-control": "no-store"
+    "cache-control": "no-store",
+    ...CORS_HEADERS
   });
   res.end(text);
 }
@@ -10523,6 +10674,7 @@ function serveFile(res, path, cache, extra = {}) {
     "content-type": MIME[extname(path).toLowerCase()] ?? "application/octet-stream",
     "x-content-type-options": "nosniff",
     "cache-control": cache,
+    ...CORS_HEADERS,
     ...extra
   });
   res.end(body);
@@ -10530,8 +10682,13 @@ function serveFile(res, path, cache, extra = {}) {
 var server = createServer((req, res) => {
   const url = new URL(req.url ?? "/", "http://localhost");
   const path = decodeURIComponent(url.pathname);
+  if (req.method === "OPTIONS") {
+    res.writeHead(204, CORS_HEADERS);
+    res.end();
+    return;
+  }
   if (path === "/healthz") {
-    res.writeHead(200, { "content-type": "text/plain" });
+    res.writeHead(200, { "content-type": "text/plain", ...CORS_HEADERS });
     res.end("ok");
     return;
   }

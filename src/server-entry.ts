@@ -56,6 +56,7 @@ sqlite.exec(`
     avatar_key TEXT,
     wins INTEGER NOT NULL DEFAULT 0,
     games INTEGER NOT NULL DEFAULT 0,
+    abandoned INTEGER NOT NULL DEFAULT 0,
     points INTEGER NOT NULL DEFAULT 0,
     updated_at INTEGER NOT NULL
   );
@@ -78,6 +79,12 @@ sqlite.exec(`
     created_at INTEGER NOT NULL
   );
 `);
+// Existing standalone DBs predate the abandoned column.
+try {
+  sqlite.exec("ALTER TABLE player_stats ADD COLUMN abandoned INTEGER NOT NULL DEFAULT 0");
+} catch {
+  /* column already exists */
+}
 
 function normalizeParam(value: unknown): string | number | bigint | Uint8Array | null {
   if (value === undefined || value === null) return null;

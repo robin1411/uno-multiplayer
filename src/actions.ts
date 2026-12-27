@@ -515,7 +515,15 @@ function settleLeftSeats(state: GameState) {
     .map((p, seat) => ({ p, seat }))
     .filter(({ p }) => !p.left);
   if (active.length === 1 && state.players.length > 1) {
-    finishRound(state, (active[0] as { seat: number }).seat);
+    const winner = active[0] as { p: Player; seat: number };
+    emit(
+      state,
+      "abandoned",
+      `বাকি সবাই মাঝপথে খেলা ছেড়ে গেছে (abandoned) — ${winner.p.name} জিতেছে`,
+      winner.seat,
+      null,
+    );
+    finishRound(state, winner.seat);
     return;
   }
   let guard = 0;
@@ -862,6 +870,10 @@ async function recordStats(ctx: Ctx, state: GameState) {
       avatarKey: p.avatarKey ?? null,
       wins: (prev?.wins ?? 0) + (seat === state.winnerSeat ? 1 : 0),
       games: (prev?.games ?? 0) + 1,
+      // A seat that left mid-round is recorded as abandoned in the
+      // player's history, alongside the game itself.
+      abandoned:
+        (prev?.abandoned ?? 0) + (p.left && seat !== state.winnerSeat ? 1 : 0),
       points: (prev?.points ?? 0) + (seat === state.winnerSeat ? state.roundScore : 0),
       updatedAt: new Date(),
     };
@@ -873,6 +885,37 @@ async function recordStats(ctx: Ctx, state: GameState) {
     } else {
       await db.insert(schema.playerStats).values(values);
     }
+  }
+}
+
+// The last human leaving a bot room deletes the room, so no finished round
+// ever records it — record the abandoned game in their history directly.
+async function recordAbandoned(ctx: Ctx, player: Player) {
+  const db = ctx.db<typeof schema>();
+  const existing = await db
+    .select()
+    .from(schema.playerStats)
+    .where(eq(schema.playerStats.identityKey, player.key))
+    .limit(1);
+  const prev = existing[0];
+  const values = {
+    identityKey: player.key,
+    name: player.name,
+    avatar: player.avatar,
+    avatarKey: player.avatarKey ?? null,
+    wins: prev?.wins ?? 0,
+    games: (prev?.games ?? 0) + 1,
+    abandoned: (prev?.abandoned ?? 0) + 1,
+    points: prev?.points ?? 0,
+    updatedAt: new Date(),
+  };
+  if (prev) {
+    await db
+      .update(schema.playerStats)
+      .set(values)
+      .where(eq(schema.playerStats.identityKey, player.key));
+  } else {
+    await db.insert(schema.playerStats).values(values);
   }
 }
 
@@ -1033,17 +1076,21 @@ async function roomView(
   const levelByKey = new Map(
     statRows.map((r) => [r.identityKey, levelInfo(r.wins, r.games, r.points).level]),
   );
+  // Presence only: ICE/offer traffic must never push a heartbeat out of
+  // the window (that made connected players vanish from the voice bar).
+  // 35s window survives background-tab timer throttling on phones.
   const voiceRows = await db
     .select()
     .from(schema.voiceSignals)
     .where(
       and(
         eq(schema.voiceSignals.roomCode, row.code),
-        gt(schema.voiceSignals.createdAt, new Date(Date.now() - 20000)),
+        inArray(schema.voiceSignals.kind, ["presence", "leave"]),
+        gt(schema.voiceSignals.createdAt, new Date(Date.now() - 35000)),
       ),
     )
     .orderBy(desc(schema.voiceSignals.id))
-    .limit(80);
+    .limit(200);
   const voiceBySeat = new Map<number, { seat: number; muted: boolean }>();
   const voiceSeenSeats = new Set<number>();
   for (const r of voiceRows) {
@@ -1668,6 +1715,7 @@ export const Actions = {
       me: z.object({
         wins: z.number(),
         games: z.number(),
+        abandoned: z.number(),
         points: z.number(),
         level: levelSchema,
         rank: z.number().nullable(),
@@ -1778,6 +1826,7 @@ export const Actions = {
         me: {
           wins: myStats?.wins ?? 0,
           games: myStats?.games ?? 0,
+          abandoned: myStats?.abandoned ?? 0,
           points: myStats?.points ?? 0,
           level: levelInfo(myStats?.wins ?? 0, myStats?.games ?? 0, myStats?.points ?? 0),
           rank: myRank,
@@ -1859,13 +1908,14 @@ export const Actions = {
   }),
 
   joinRoom: defineAction({
-    description: "Joins a UNO room by code as a player if a seat is free, otherwise as a spectator; reconnects existing players.",
+    description: "Joins a UNO room by code as a player if a seat is free, otherwise as a spectator; asGuest joins explicitly as a guest spectator without taking a seat. Reconnects existing players.",
     request: z.object({
       clientKey,
       code: codeInput,
       name: nameInput,
       avatar: avatarInput,
       avatarKey: avatarKeyInput,
+      asGuest: z.boolean().default(false),
     }),
     response: z.object({ code: z.string(), room: roomViewSchema }),
     async handler(ctx, args) {
@@ -1878,7 +1928,11 @@ export const Actions = {
         existing.avatar = args.avatar;
         existing.avatarKey = photoKey;
         existing.left = false;
-      } else if (state.phase !== "playing" && state.players.length < state.settings.maxPlayers) {
+      } else if (
+        !args.asGuest &&
+        state.phase !== "playing" &&
+        state.players.length < state.settings.maxPlayers
+      ) {
         state.spectators = state.spectators.filter((s) => s.key !== me);
         state.players.push({
           key: me,
@@ -1976,10 +2030,10 @@ export const Actions = {
         target.left = true;
         emit(
           state,
-          "leave",
+          "removed",
           humanOnlyRoom(state)
-            ? `${target.name}-কে সরিয়ে দেওয়া হলো`
-            : `${target.name}-এর সিট বট চালাবে`,
+            ? `${target.name}-কে মাঝপথে সরিয়ে দেওয়া হলো (abandoned হিসেবে রেকর্ড হলো)`
+            : `${target.name}-কে মাঝপথে সরিয়ে দেওয়া হলো — সিট বট চালাবে (abandoned হিসেবে রেকর্ড হলো)`,
           args.seat,
           null,
         );
@@ -2407,10 +2461,10 @@ export const Actions = {
           player.left = true;
           emit(
             state,
-            "leave",
+            "abandoned",
             humanOnlyRoom(state)
-              ? `${player.name} চলে গেল`
-              : `${player.name} চলে গেল — বট চালাবে`,
+              ? `${player.name} মাঝপথে খেলা ছেড়ে গেল (abandoned)`
+              : `${player.name} মাঝপথে খেলা ছেড়ে গেল (abandoned) — বট চালাবে`,
             seat,
             null,
           );
@@ -2422,6 +2476,16 @@ export const Actions = {
       }
       const humans = state.players.filter((p) => !p.isBot && !p.left);
       if (humans.length === 0) {
+        // Abandoned mid-round with nobody left: the room is deleted below,
+        // so record the abandoned game in the leaver's history first.
+        const leaver = seat >= 0 ? state.players[seat] : undefined;
+        if (state.phase === "playing" && leaver && !leaver.isBot) {
+          try {
+            await recordAbandoned(ctx, leaver);
+          } catch {
+            /* history record is best-effort; leaving must still work */
+          }
+        }
         // Conditional delete: if someone joined in the same instant, the
         // stored state changed and the room must survive for them.
         const deleted = await db
@@ -2658,12 +2722,12 @@ export const Actions = {
   // Realtime WebRTC voice: the server only relays signaling (offer/answer/
   // ICE) and presence heartbeats between seats; audio flows peer-to-peer.
   voiceSignal: defineAction({
-    description: "Relays one WebRTC voice signaling message (offer, answer, ICE, presence, leave) to another seat.",
+    description: "Relays one WebRTC voice signaling message (offer, answer, ICE, restart request, presence, leave) to another seat.",
     request: z.object({
       clientKey,
       code: codeInput,
       toSeat: z.number().int().min(-1).max(7),
-      kind: z.enum(["offer", "answer", "ice", "presence", "leave", "bye"]),
+      kind: z.enum(["offer", "answer", "ice", "restart", "presence", "leave", "bye"]),
       payload: z.string().max(30000).default(""),
     }),
     response: z.object({ ok: z.literal(true), id: z.number() }),
@@ -2699,7 +2763,7 @@ export const Actions = {
   }),
 
   voiceSignals: defineAction({
-    description: "Polls new voice signaling messages addressed to the caller plus presence updates.",
+    description: "Polls new voice signaling messages addressed to the caller (offer, answer, ICE, restart, leave) and reports the room's latest signal id so a joining client can skip stale signaling.",
     request: z.object({
       clientKey,
       code: codeInput,
@@ -2711,6 +2775,10 @@ export const Actions = {
       // poller can advance past rows filtered out for it instead of
       // re-scanning the same window forever and missing newer signals.
       nextSince: z.number(),
+      // Newest signal id in the room. A client joining voice starts from
+      // here — replaying old offers/ICE/leave rows from before it joined
+      // poisoned the peer connection and left the call silent.
+      latestId: z.number(),
       signals: z.array(
         z.object({
           id: z.number(),
@@ -2736,15 +2804,25 @@ export const Actions = {
           ),
         )
         .orderBy(schema.voiceSignals.id)
-        .limit(120);
+        .limit(200);
+      const latestRows = await db
+        .select({ id: schema.voiceSignals.id })
+        .from(schema.voiceSignals)
+        .where(eq(schema.voiceSignals.roomCode, row.code))
+        .orderBy(desc(schema.voiceSignals.id))
+        .limit(1);
       return {
         mySeat: seat,
         nextSince: rows.length > 0 ? (rows[rows.length - 1]?.id ?? args.sinceId) : args.sinceId,
+        latestId: latestRows[0]?.id ?? args.sinceId,
         signals: rows
           .filter(
             (r) =>
               r.fromSeat !== seat &&
-              (r.toSeat === seat || r.kind === "presence" || r.kind === "leave"),
+              // Presence is read from the room view, not the signal poll:
+              // heartbeats flooded the poll and buried real offers/ICE.
+              r.kind !== "presence" &&
+              (r.toSeat === seat || r.kind === "leave"),
           )
           .map((r) => ({
             id: r.id,

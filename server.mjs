@@ -8259,6 +8259,7 @@ var playerStats = sqliteTable("player_stats", {
   avatarKey: text("avatar_key"),
   wins: integer("wins").notNull().default(0),
   games: integer("games").notNull().default(0),
+  abandoned: integer("abandoned").notNull().default(0),
   points: integer("points").notNull().default(0),
   updatedAt: integer("updated_at", { mode: "timestamp_ms" }).notNull().$defaultFn(() => new Date)
 });
@@ -8621,7 +8622,9 @@ function settleLeftSeats(state) {
     return;
   const active = state.players.map((p, seat) => ({ p, seat })).filter(({ p }) => !p.left);
   if (active.length === 1 && state.players.length > 1) {
-    finishRound(state, active[0].seat);
+    const winner = active[0];
+    emit(state, "abandoned", `বাকি সবাই মাঝপথে খেলা ছেড়ে গেছে (abandoned) — ${winner.p.name} জিতেছে`, winner.seat, null);
+    finishRound(state, winner.seat);
     return;
   }
   let guard = 0;
@@ -8909,6 +8912,7 @@ async function recordStats(ctx, state) {
       avatarKey: p.avatarKey ?? null,
       wins: (prev?.wins ?? 0) + (seat === state.winnerSeat ? 1 : 0),
       games: (prev?.games ?? 0) + 1,
+      abandoned: (prev?.abandoned ?? 0) + (p.left && seat !== state.winnerSeat ? 1 : 0),
       points: (prev?.points ?? 0) + (seat === state.winnerSeat ? state.roundScore : 0),
       updatedAt: new Date
     };
@@ -8917,6 +8921,27 @@ async function recordStats(ctx, state) {
     } else {
       await db.insert(playerStats).values(values);
     }
+  }
+}
+async function recordAbandoned(ctx, player) {
+  const db = ctx.db();
+  const existing = await db.select().from(playerStats).where(eq(playerStats.identityKey, player.key)).limit(1);
+  const prev = existing[0];
+  const values = {
+    identityKey: player.key,
+    name: player.name,
+    avatar: player.avatar,
+    avatarKey: player.avatarKey ?? null,
+    wins: prev?.wins ?? 0,
+    games: (prev?.games ?? 0) + 1,
+    abandoned: (prev?.abandoned ?? 0) + 1,
+    points: prev?.points ?? 0,
+    updatedAt: new Date
+  };
+  if (prev) {
+    await db.update(playerStats).set(values).where(eq(playerStats.identityKey, player.key));
+  } else {
+    await db.insert(playerStats).values(values);
   }
 }
 var cardSchema = object({ id: string2(), c: string2(), v: string2() });
@@ -9038,7 +9063,7 @@ async function roomView(ctx, row, state, me) {
   const humanKeys = state.players.filter((p) => !p.isBot).map((p) => p.key);
   const statRows = humanKeys.length ? await db.select().from(playerStats).where(inArray(playerStats.identityKey, humanKeys)) : [];
   const levelByKey = new Map(statRows.map((r) => [r.identityKey, levelInfo(r.wins, r.games, r.points).level]));
-  const voiceRows = await db.select().from(voiceSignals).where(and(eq(voiceSignals.roomCode, row.code), gt(voiceSignals.createdAt, new Date(Date.now() - 20000)))).orderBy(desc(voiceSignals.id)).limit(80);
+  const voiceRows = await db.select().from(voiceSignals).where(and(eq(voiceSignals.roomCode, row.code), inArray(voiceSignals.kind, ["presence", "leave"]), gt(voiceSignals.createdAt, new Date(Date.now() - 35000)))).orderBy(desc(voiceSignals.id)).limit(200);
   const voiceBySeat = new Map;
   const voiceSeenSeats = new Set;
   for (const r of voiceRows) {
@@ -9535,6 +9560,7 @@ var Actions = {
       me: object({
         wins: number2(),
         games: number2(),
+        abandoned: number2(),
         points: number2(),
         level: levelSchema,
         rank: number2().nullable()
@@ -9624,6 +9650,7 @@ var Actions = {
         me: {
           wins: myStats?.wins ?? 0,
           games: myStats?.games ?? 0,
+          abandoned: myStats?.abandoned ?? 0,
           points: myStats?.points ?? 0,
           level: levelInfo(myStats?.wins ?? 0, myStats?.games ?? 0, myStats?.points ?? 0),
           rank: myRank
@@ -9692,13 +9719,14 @@ var Actions = {
     }
   }),
   joinRoom: defineAction({
-    description: "Joins a UNO room by code as a player if a seat is free, otherwise as a spectator; reconnects existing players.",
+    description: "Joins a UNO room by code as a player if a seat is free, otherwise as a spectator; asGuest joins explicitly as a guest spectator without taking a seat. Reconnects existing players.",
     request: object({
       clientKey,
       code: codeInput,
       name: nameInput,
       avatar: avatarInput,
-      avatarKey: avatarKeyInput
+      avatarKey: avatarKeyInput,
+      asGuest: boolean2().default(false)
     }),
     response: object({ code: string2(), room: roomViewSchema }),
     async handler(ctx, args) {
@@ -9711,7 +9739,7 @@ var Actions = {
         existing.avatar = args.avatar;
         existing.avatarKey = photoKey;
         existing.left = false;
-      } else if (state.phase !== "playing" && state.players.length < state.settings.maxPlayers) {
+      } else if (!args.asGuest && state.phase !== "playing" && state.players.length < state.settings.maxPlayers) {
         state.spectators = state.spectators.filter((s) => s.key !== me);
         state.players.push({
           key: me,
@@ -9801,7 +9829,7 @@ var Actions = {
         throw new Error("নিজেকে সরানো যাবে না");
       if (state.phase === "playing") {
         target.left = true;
-        emit(state, "leave", humanOnlyRoom(state) ? `${target.name}-কে সরিয়ে দেওয়া হলো` : `${target.name}-এর সিট বট চালাবে`, args.seat, null);
+        emit(state, "removed", humanOnlyRoom(state) ? `${target.name}-কে মাঝপথে সরিয়ে দেওয়া হলো (abandoned হিসেবে রেকর্ড হলো)` : `${target.name}-কে মাঝপথে সরিয়ে দেওয়া হলো — সিট বট চালাবে (abandoned হিসেবে রেকর্ড হলো)`, args.seat, null);
         settleLeftSeats(state);
       } else {
         splicePlayer(state, args.seat);
@@ -10179,7 +10207,7 @@ var Actions = {
         const player = state.players[seat];
         if (state.phase === "playing") {
           player.left = true;
-          emit(state, "leave", humanOnlyRoom(state) ? `${player.name} চলে গেল` : `${player.name} চলে গেল — বট চালাবে`, seat, null);
+          emit(state, "abandoned", humanOnlyRoom(state) ? `${player.name} মাঝপথে খেলা ছেড়ে গেল (abandoned)` : `${player.name} মাঝপথে খেলা ছেড়ে গেল (abandoned) — বট চালাবে`, seat, null);
           settleLeftSeats(state);
         } else {
           splicePlayer(state, seat);
@@ -10188,6 +10216,12 @@ var Actions = {
       }
       const humans = state.players.filter((p) => !p.isBot && !p.left);
       if (humans.length === 0) {
+        const leaver = seat >= 0 ? state.players[seat] : undefined;
+        if (state.phase === "playing" && leaver && !leaver.isBot) {
+          try {
+            await recordAbandoned(ctx, leaver);
+          } catch {}
+        }
         const deleted = await db.delete(rooms).where(and(eq(rooms.id, row.id), eq(rooms.state, row.state))).returning({ id: rooms.id });
         if (deleted.length === 0)
           throw new Error(CONFLICT_MSG);
@@ -10403,12 +10437,12 @@ var Actions = {
     }
   }),
   voiceSignal: defineAction({
-    description: "Relays one WebRTC voice signaling message (offer, answer, ICE, presence, leave) to another seat.",
+    description: "Relays one WebRTC voice signaling message (offer, answer, ICE, restart request, presence, leave) to another seat.",
     request: object({
       clientKey,
       code: codeInput,
       toSeat: number2().int().min(-1).max(7),
-      kind: _enum(["offer", "answer", "ice", "presence", "leave", "bye"]),
+      kind: _enum(["offer", "answer", "ice", "restart", "presence", "leave", "bye"]),
       payload: string2().max(30000).default("")
     }),
     response: object({ ok: literal(true), id: number2() }),
@@ -10433,7 +10467,7 @@ var Actions = {
     }
   }),
   voiceSignals: defineAction({
-    description: "Polls new voice signaling messages addressed to the caller plus presence updates.",
+    description: "Polls new voice signaling messages addressed to the caller (offer, answer, ICE, restart, leave) and reports the room's latest signal id so a joining client can skip stale signaling.",
     request: object({
       clientKey,
       code: codeInput,
@@ -10442,6 +10476,7 @@ var Actions = {
     response: object({
       mySeat: number2(),
       nextSince: number2(),
+      latestId: number2(),
       signals: array(object({
         id: number2(),
         fromSeat: number2(),
@@ -10455,11 +10490,13 @@ var Actions = {
       const { row, state } = await loadRoom(ctx, args.code);
       const seat = state.players.findIndex((p) => p.key === me);
       const db = ctx.db();
-      const rows = await db.select().from(voiceSignals).where(and(eq(voiceSignals.roomCode, row.code), gt(voiceSignals.id, args.sinceId))).orderBy(voiceSignals.id).limit(120);
+      const rows = await db.select().from(voiceSignals).where(and(eq(voiceSignals.roomCode, row.code), gt(voiceSignals.id, args.sinceId))).orderBy(voiceSignals.id).limit(200);
+      const latestRows = await db.select({ id: voiceSignals.id }).from(voiceSignals).where(eq(voiceSignals.roomCode, row.code)).orderBy(desc(voiceSignals.id)).limit(1);
       return {
         mySeat: seat,
         nextSince: rows.length > 0 ? rows[rows.length - 1]?.id ?? args.sinceId : args.sinceId,
-        signals: rows.filter((r) => r.fromSeat !== seat && (r.toSeat === seat || r.kind === "presence" || r.kind === "leave")).map((r) => ({
+        latestId: latestRows[0]?.id ?? args.sinceId,
+        signals: rows.filter((r) => r.fromSeat !== seat && r.kind !== "presence" && (r.toSeat === seat || r.kind === "leave")).map((r) => ({
           id: r.id,
           fromSeat: r.fromSeat,
           toSeat: r.toSeat,
@@ -10507,6 +10544,7 @@ sqlite.exec(`
     avatar_key TEXT,
     wins INTEGER NOT NULL DEFAULT 0,
     games INTEGER NOT NULL DEFAULT 0,
+    abandoned INTEGER NOT NULL DEFAULT 0,
     points INTEGER NOT NULL DEFAULT 0,
     updated_at INTEGER NOT NULL
   );
@@ -10529,6 +10567,9 @@ sqlite.exec(`
     created_at INTEGER NOT NULL
   );
 `);
+try {
+  sqlite.exec("ALTER TABLE player_stats ADD COLUMN abandoned INTEGER NOT NULL DEFAULT 0");
+} catch {}
 function normalizeParam(value) {
   if (value === undefined || value === null)
     return null;

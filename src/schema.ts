@@ -36,6 +36,7 @@ export const playerStats = sqliteTable("player_stats", {
   avatarKey: text("avatar_key"),
   wins: integer("wins").notNull().default(0),
   games: integer("games").notNull().default(0),
+  abandoned: integer("abandoned").notNull().default(0),
   points: integer("points").notNull().default(0),
   updatedAt: integer("updated_at", { mode: "timestamp_ms" })
     .notNull()

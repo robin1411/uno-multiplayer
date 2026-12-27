@@ -75,7 +75,7 @@ jobs:
           android {
             namespace 'com.robin1411.unomultiplayer'
             compileSdk 34
-            defaultConfig { applicationId 'com.robin1411.unomultiplayer'; minSdk 24; targetSdk 34; versionCode 2; versionName '1.1' }
+            defaultConfig { applicationId 'com.robin1411.unomultiplayer'; minSdk 24; targetSdk 34; versionCode 3; versionName '1.2' }
           }
           EOF
           cat > android/app/src/main/AndroidManifest.xml <<'EOF'
@@ -93,13 +93,24 @@ jobs:
           EOF
           cat > android/app/src/main/java/com/robin1411/unomultiplayer/MainActivity.java <<'EOF'
           package com.robin1411.unomultiplayer;
+          import android.Manifest;
           import android.app.Activity;
+          import android.content.pm.PackageManager;
           import android.os.Bundle;
           import android.webkit.*;
           public class MainActivity extends Activity {
+            private static final int MIC_REQUEST = 1001;
             private WebView web;
+            private PermissionRequest pendingMicRequest;
+            private boolean hasMicPermission() {
+              return checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED;
+            }
+            private void requestMicPermission() {
+              if (!hasMicPermission()) requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, MIC_REQUEST);
+            }
             @Override protected void onCreate(Bundle b) {
               super.onCreate(b);
+              requestMicPermission();
               web = new WebView(this);
               WebSettings s = web.getSettings();
               s.setJavaScriptEnabled(true);
@@ -107,10 +118,23 @@ jobs:
               s.setMediaPlaybackRequiresUserGesture(false);
               web.setWebViewClient(new WebViewClient());
               web.setWebChromeClient(new WebChromeClient() {
-                @Override public void onPermissionRequest(PermissionRequest r) { runOnUiThread(() -> r.grant(r.getResources())); }
+                @Override public void onPermissionRequest(PermissionRequest r) {
+                  runOnUiThread(() -> {
+                    if (hasMicPermission()) r.grant(r.getResources());
+                    else { pendingMicRequest = r; requestMicPermission(); }
+                  });
+                }
               });
               setContentView(web);
               web.loadUrl("https://uno-multiplayer-fimr.onrender.com/");
+            }
+            @Override public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+              super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+              if (requestCode == MIC_REQUEST && pendingMicRequest != null) {
+                if (hasMicPermission()) pendingMicRequest.grant(pendingMicRequest.getResources());
+                else pendingMicRequest.deny();
+                pendingMicRequest = null;
+              }
             }
             @Override public void onBackPressed() { if (web != null && web.canGoBack()) web.goBack(); else super.onBackPressed(); }
           }
@@ -122,6 +146,6 @@ jobs:
         env: {GH_TOKEN: "${{ github.token }}"}
         run: |
           cp android/app/build/outputs/apk/debug/app-debug.apk uno-multiplayer.apk
-          gh release create "apk-${{ github.run_number }}" uno-multiplayer.apk uno-icon.png --title "UNO Multiplayer APK ${{ github.run_number }}" --notes "Premium UNO icon. Android WebView APK for https://uno-multiplayer-fimr.onrender.com"
+          gh release create "apk-${{ github.run_number }}" uno-multiplayer.apk uno-icon.png --title "UNO Multiplayer APK ${{ github.run_number }}" --notes "Fixed Android WebView RECORD_AUDIO runtime permission. Premium UNO icon. Android WebView APK for https://uno-multiplayer-fimr.onrender.com"
       - uses: actions/upload-artifact@v4
         with: {name: uno-multiplayer-apk, path: uno-multiplayer.apk}

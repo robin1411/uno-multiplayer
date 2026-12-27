@@ -17,7 +17,6 @@ jobs:
           first=$(find /tmp/pkg -mindepth 1 -maxdepth 1 | head -n 1)
           if [ "$count" -eq 1 ] && [ -d "$first" ]; then cp -a "$first/." .; else cp -a /tmp/pkg/. .; fi
           if [ -f render.yaml ]; then sed -i '/rootDir:/d' render.yaml; fi
-          sed -i "s/versionCode 3/versionCode 4/; s/versionName '1.2'/versionName '1.3'/" .github/workflows/build-apk.yml
           rm -f uno-render-deploy-latest.zip .github/workflows/unpack-latest.yml
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"

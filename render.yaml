@@ -1,0 +1,12 @@
+services:
+  - type: web
+    name: uno-multiplayer
+    runtime: node
+    plan: free
+    rootDir: render-deploy
+    buildCommand: echo "no build step - server.mjs is prebuilt"
+    startCommand: node server.mjs
+    healthCheckPath: /healthz
+    envVars:
+      - key: NODE_VERSION
+        value: "22"

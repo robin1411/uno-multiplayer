@@ -1,0 +1,2561 @@
+// UNO Multiplayer — server-authoritative game engine.
+// Hands and the deck never leave the server; clients only receive their own
+// hand plus public table state.
+
+import { defineAction, z, type ActionsModule, type Ctx } from "./space-sdk-shim";
+import { and, desc, eq, gt, inArray, lt } from "drizzle-orm";
+import * as schema from "./schema";
+
+// ---------------------------------------------------------------- types
+
+type Color = "R" | "Y" | "G" | "B";
+interface Card {
+  id: string;
+  c: Color | "W";
+  v: string; // 0-9, S skip, R reverse, D draw2, W wild, W4 wild draw4
+}
+interface Player {
+  key: string;
+  name: string;
+  avatar: string;
+  avatarKey: string | null; // uploaded photo blob key; emoji avatar is the fallback
+  isBot: boolean;
+  left: boolean;
+  hand: Card[];
+  score: number;
+  wins: number;
+  unoArmed: boolean;
+}
+interface Spectator {
+  key: string;
+  name: string;
+  avatar: string;
+  avatarKey: string | null;
+}
+interface Settings {
+  cardsPerPlayer: number;
+  maxPlayers: number;
+  timerSec: number;
+  stacking: boolean;
+  isPublic: boolean;
+  drawUntilPlayable: boolean;
+  unoPenalty: boolean; // forget UNO at 2 cards -> penalty back to 3 cards
+  forcePlay: boolean; // playable card in hand -> must play, cannot draw
+  wildFourStrict: boolean; // Wild +4 only when no card of the current color
+  botLevel: number; // 1 easy, 2 normal, 3 hard
+  targetScore: number; // 0 = endless rounds
+}
+interface LogEntry {
+  id: number;
+  text: string;
+  kind: string;
+  at: number;
+}
+interface GameEvent {
+  id: number;
+  kind: string;
+  text: string;
+  seat: number;
+  card: Card | null;
+  at: number;
+}
+interface GameState {
+  phase: "lobby" | "playing" | "finished";
+  settings: Settings;
+  players: Player[];
+  spectators: Spectator[];
+  deck: Card[];
+  discard: Card[];
+  currentColor: Color;
+  turn: number;
+  direction: 1 | -1;
+  pendingDraw: number;
+  pendingKind: "D" | "W4" | null; // which penalty is pending: +2 stacks only on +2, +4 only on +4
+  hasDrawn: boolean;
+  drawnCardId: string | null;
+  winnerSeat: number | null;
+  roundScore: number;
+  round: number;
+  turnDeadline: number | null;
+  eventSeq: number;
+  lastEvent: GameEvent | null;
+  log: LogEntry[];
+  statsRecordedRound: number;
+  matchWinnerSeat: number | null;
+  chatSeq: number; // last log event already mirrored into chat as a server message
+  // Set when this room is a tournament match (1v1, single round decides).
+  tournament: { code: string; matchId: string; entrants: [number, number] } | null;
+  tournamentRecorded: boolean;
+}
+
+const COLORS: Color[] = ["R", "Y", "G", "B"];
+const COLOR_BN: Record<Color, string> = { R: "লাল", Y: "হলুদ", G: "সবুজ", B: "নীল" };
+const BOT_NAMES = ["রোবো রানা", "কার্ড কিং", "ঝটপট জসিম", "টার্বো টুনি", "ম্যাজিক মনা", "স্পিডি সুমন"];
+const BOT_AVATARS = ["🤖", "👑", "🦊", "🐼", "🦁", "🐸"];
+const REACTIONS = ["😂", "😱", "🔥", "👏", "😎", "🤯", "💀", "❤️", "👍", "🎉"];
+// Game events the server also posts into the room chat (realtime for everyone).
+const SYSTEM_CHAT_KINDS = new Set([
+  "start",
+  "join",
+  "leave",
+  "uno",
+  "uno-call",
+  "uno-penalty",
+  "win",
+  "match-win",
+  "timeout",
+  "avatar",
+]);
+
+// ---------------------------------------------------------------- profile level
+// XP comes only from real finished rounds: wins, games played and points.
+const LEVEL_TITLES: [number, string][] = [
+  [1, "নতুন খেলোয়াড়"],
+  [3, "কার্ড শিকারি"],
+  [5, "টেবিলের যোদ্ধা"],
+  [8, "UNO মাস্টার"],
+  [12, "কার্ড সম্রাট"],
+  [18, "কিংবদন্তি"],
+];
+function levelInfo(wins: number, games: number, points: number) {
+  const xp = wins * 120 + games * 25 + points;
+  let level = 1;
+  let floor = 0;
+  let span = 100;
+  while (xp >= floor + span && level < 99) {
+    floor += span;
+    level += 1;
+    span = Math.round(100 * Math.pow(level, 1.35));
+  }
+  const title = [...LEVEL_TITLES].reverse().find(([min]) => level >= min)?.[1] ?? "নতুন খেলোয়াড়";
+  return {
+    xp,
+    level,
+    title,
+    intoLevel: xp - floor,
+    nextLevelXp: span,
+    progress: Math.min(1, (xp - floor) / span),
+  };
+}
+const levelSchema = z.object({
+  xp: z.number(),
+  level: z.number(),
+  title: z.string(),
+  intoLevel: z.number(),
+  nextLevelXp: z.number(),
+  progress: z.number(),
+});
+
+// ---------------------------------------------------------------- identity
+
+function identityKey(ctx: Ctx, clientKey: string): string {
+  const v = ctx.viewer;
+  if (v?.source === "peer") return `peer:${v.museId}`;
+  if (v?.source === "local") {
+    if (v.onBehalfOf) return `peer:${v.onBehalfOf.museId}`;
+    if (v.isOwner) return `owner:${v.ownerUserId}`;
+  }
+  return `guest:${clientKey}`;
+}
+
+// ---------------------------------------------------------------- avatars
+
+const AVATAR_KEY_RE = /^avatars\/[A-Za-z0-9._-]{8,100}$/;
+
+async function validAvatarKey(ctx: Ctx, key: string | null | undefined): Promise<string | null> {
+  if (!key || !AVATAR_KEY_RE.test(key)) return null;
+  try {
+    const head = await ctx.blobs.head(key);
+    return head ? key : null;
+  } catch {
+    return null;
+  }
+}
+
+async function avatarUrls(
+  ctx: Ctx,
+  keys: (string | null | undefined)[],
+): Promise<Map<string, string>> {
+  const unique = [...new Set(keys.filter((k): k is string => !!k))];
+  const map = new Map<string, string>();
+  await Promise.all(
+    unique.map(async (key) => {
+      try {
+        map.set(key, await ctx.blobs.getUrl(key));
+      } catch {
+        /* photo missing — emoji fallback renders instead */
+      }
+    }),
+  );
+  return map;
+}
+
+// ---------------------------------------------------------------- engine
+
+function shuffle<T>(arr: T[]): T[] {
+  const a = [...arr];
+  for (let i = a.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    const t = a[i] as T;
+    a[i] = a[j] as T;
+    a[j] = t;
+  }
+  return a;
+}
+
+function buildDeck(round: number): Card[] {
+  const cards: Card[] = [];
+  let n = 0;
+  const push = (c: Card["c"], v: string) => cards.push({ id: `${round}-${n++}`, c, v });
+  for (const c of COLORS) {
+    push(c, "0");
+    for (let d = 1; d <= 9; d++) {
+      push(c, String(d));
+      push(c, String(d));
+    }
+    for (const v of ["S", "R", "D"]) {
+      push(c, v);
+      push(c, v);
+    }
+  }
+  for (let i = 0; i < 4; i++) push("W", "W");
+  for (let i = 0; i < 4; i++) push("W", "W4");
+  return shuffle(cards);
+}
+
+function cardPoints(card: Card): number {
+  if (card.v === "W" || card.v === "W4") return 50;
+  if (card.v === "S" || card.v === "R" || card.v === "D") return 20;
+  return Number(card.v) || 0;
+}
+
+function cardLabel(card: Card): string {
+  if (card.v === "W") return "Wild";
+  if (card.v === "W4") return "Wild +4";
+  const name =
+    card.v === "S" ? "Skip" : card.v === "R" ? "Reverse" : card.v === "D" ? "+2" : card.v;
+  return `${COLOR_BN[card.c as Color]} ${name}`;
+}
+
+function topCard(state: GameState): Card | null {
+  return state.discard[state.discard.length - 1] ?? null;
+}
+
+function canPlay(state: GameState, card: Card, hand?: Card[]): boolean {
+  if (state.pendingDraw > 0) {
+    if (!state.settings.stacking) return false;
+    // Same-card stacking only: a +2 can be countered only by another +2
+    // (Wild +4 does NOT counter +2), and a +4 only by another +4.
+    // Legacy rooms saved before pendingKind existed: derive the kind from
+    // the top discard card — never allow both kinds.
+    const top = topCard(state);
+    const kind =
+      state.pendingKind ?? (top && (top.v === "D" || top.v === "W4") ? top.v : null);
+    return kind !== null && card.v === kind;
+  }
+  if (state.hasDrawn && state.drawnCardId && card.id !== state.drawnCardId) return false;
+  // Wild +4 strict rule: not playable while holding a current-color card
+  // (stacking a +4 on a +4 above is exempt).
+  if (
+    card.v === "W4" &&
+    state.settings.wildFourStrict &&
+    hand?.some((c) => c.id !== card.id && c.c === state.currentColor)
+  )
+    return false;
+  if (card.c === "W") return true;
+  if (card.c === state.currentColor) return true;
+  const top = topCard(state);
+  return top !== null && top.v === card.v;
+}
+
+// A room that started with no bots (friend room, human tournament match)
+// never gains one: a departed seat is skipped, not bot-driven. Only rooms
+// created with bots (quick play) let a bot take over a departed seat.
+function humanOnlyRoom(state: GameState): boolean {
+  return !state.players.some((p) => p.isBot);
+}
+
+function botControlled(state: GameState, p: Player): boolean {
+  return p.isBot || (p.left && !humanOnlyRoom(state));
+}
+
+function emit(state: GameState, kind: string, text: string, seat: number, card: Card | null) {
+  state.eventSeq += 1;
+  state.lastEvent = { id: state.eventSeq, kind, text, seat, card, at: Date.now() };
+  state.log.push({ id: state.eventSeq, text, kind, at: Date.now() });
+  if (state.log.length > 40) state.log = state.log.slice(-40);
+}
+
+function setDeadline(state: GameState) {
+  state.turnDeadline =
+    state.settings.timerSec > 0 && state.phase === "playing"
+      ? Date.now() + state.settings.timerSec * 1000
+      : null;
+}
+
+function advance(state: GameState, steps: number) {
+  const n = state.players.length;
+  state.turn = (((state.turn + state.direction * steps) % n) + n) % n;
+  state.hasDrawn = false;
+  state.drawnCardId = null;
+  // unoArmed survives turn changes: pressing UNO at 2 cards stays valid
+  // until the hand size changes (drawing clears it).
+  setDeadline(state);
+}
+
+function drawCards(state: GameState, player: Player, count: number): Card[] {
+  const drawn: Card[] = [];
+  for (let i = 0; i < count; i++) {
+    if (state.deck.length === 0) {
+      const top = state.discard.pop();
+      state.deck = shuffle(state.discard);
+      state.discard = top ? [top] : [];
+    }
+    const card = state.deck.pop();
+    if (!card) break;
+    player.hand.push(card);
+    drawn.push(card);
+  }
+  return drawn;
+}
+
+function finishRound(state: GameState, winnerSeat: number) {
+  const winner = state.players[winnerSeat];
+  if (!winner) return;
+  let points = 0;
+  state.players.forEach((p, i) => {
+    if (i !== winnerSeat) points += p.hand.reduce((s, c) => s + cardPoints(c), 0);
+  });
+  winner.score += points;
+  winner.wins += 1;
+  state.winnerSeat = winnerSeat;
+  state.roundScore = points;
+  state.phase = "finished";
+  state.turnDeadline = null;
+  state.pendingDraw = 0;
+  state.pendingKind = null;
+  if (state.settings.targetScore > 0 && winner.score >= state.settings.targetScore) {
+    state.matchWinnerSeat = winnerSeat;
+    emit(state, "match-win", `${winner.name} পুরো ম্যাচ জিতেছে! (${winner.score} পয়েন্ট)`, winnerSeat, null);
+  } else {
+    emit(state, "win", `${winner.name} জিতেছে! +${points} পয়েন্ট`, winnerSeat, null);
+  }
+}
+
+function applyPlay(
+  state: GameState,
+  seat: number,
+  card: Card,
+  chosenColor: Color | null,
+  unoCalled: boolean,
+) {
+  const player = state.players[seat];
+  if (!player) return;
+  player.hand = player.hand.filter((c) => c.id !== card.id);
+  state.discard.push(card);
+  state.currentColor = card.c === "W" ? (chosenColor ?? "R") : card.c;
+  state.hasDrawn = false;
+  state.drawnCardId = null;
+
+  const colorNote = card.c === "W" ? ` → ${COLOR_BN[state.currentColor]}` : "";
+  emit(state, "play", `${player.name} খেলল ${cardLabel(card)}${colorNote}`, seat, card);
+
+  // UNO penalty: at 2 cards the player must press the UNO button before
+  // playing one away. Forgot? Penalty cards take the hand back to 3 total.
+  if (player.hand.length === 1) {
+    if (player.unoArmed) {
+      // Already announced when the button was pressed — no duplicate.
+    } else if (unoCalled) {
+      emit(state, "uno", `${player.name}: UNO!`, seat, null);
+    } else if (!state.settings.unoPenalty) {
+      // UNO penalty rule is off in this room — no penalty cards.
+    } else {
+      drawCards(state, player, 2);
+      emit(
+        state,
+        "uno-penalty",
+        `${player.name} UNO বাটন চাপেনি! পেনাল্টি +২ কার্ড — এখন মোট ${player.hand.length} কার্ড`,
+        seat,
+        null,
+      );
+    }
+  }
+  player.unoArmed = false;
+
+  const n = state.players.length;
+  const nextSeat = (((seat + state.direction) % n) + n) % n;
+
+  if (player.hand.length === 0) {
+    // Last-card draw penalties land before scoring.
+    if (card.v === "D" || card.v === "W4") {
+      const victim = state.players[nextSeat];
+      if (victim) drawCards(state, victim, card.v === "D" ? 2 : 4);
+    }
+    finishRound(state, seat);
+    return;
+  }
+
+  // 7 and 0 are ordinary number cards — no hand swap / rotation.
+
+  switch (card.v) {
+    case "S": {
+      const skipped = state.players[nextSeat];
+      emit(state, "skip", `⊘ ${skipped?.name ?? ""} বাদ পড়ল!`, nextSeat, null);
+      advance(state, 2);
+      break;
+    }
+    case "R": {
+      state.direction = state.direction === 1 ? -1 : 1;
+      emit(state, "reverse", "⇄ দিক বদলে গেল!", seat, null);
+      advance(state, n === 2 ? 2 : 1);
+      break;
+    }
+    case "D":
+      state.pendingDraw += 2;
+      state.pendingKind = "D";
+      advance(state, 1);
+      break;
+    case "W4":
+      state.pendingDraw += 4;
+      state.pendingKind = "W4";
+      advance(state, 1);
+      break;
+    default:
+      advance(state, 1);
+  }
+}
+
+function applyDraw(state: GameState, seat: number) {
+  const player = state.players[seat];
+  if (!player) return;
+  player.unoArmed = false; // hand size is about to change
+  if (state.pendingDraw > 0) {
+    const count = state.pendingDraw;
+    state.pendingDraw = 0;
+    state.pendingKind = null;
+    drawCards(state, player, count);
+    emit(state, "draw-penalty", `${player.name} ${count}টা কার্ড তুলল`, seat, null);
+    advance(state, 1);
+    return;
+  }
+  if (state.settings.drawUntilPlayable) {
+    let count = 0;
+    let card: Card | undefined;
+    // Draw until a playable card shows up (deck reshuffles as needed).
+    while (count < 40) {
+      const drawn = drawCards(state, player, 1);
+      card = drawn[0];
+      if (!card) {
+        // Deck and discard are both exhausted (every card is in a hand):
+        // mark the draw as done so the player can pass instead of being
+        // stuck with no legal move when the timer is off.
+        if (count === 0) {
+          state.hasDrawn = true;
+          state.drawnCardId = null;
+        }
+        break;
+      }
+      count += 1;
+      state.hasDrawn = true;
+      state.drawnCardId = card.id;
+      if (canPlay(state, card, player.hand)) break;
+      card = undefined;
+    }
+    emit(
+      state,
+      "draw",
+      count > 1
+        ? `${player.name} মিল খুঁজতে ${count}টা কার্ড তুলল`
+        : `${player.name} কার্ড তুলল`,
+      seat,
+      null,
+    );
+    setDeadline(state);
+    return;
+  }
+  const drawn = drawCards(state, player, 1);
+  const card = drawn[0];
+  state.hasDrawn = true;
+  state.drawnCardId = card?.id ?? null;
+  emit(state, "draw", `${player.name} কার্ড তুলল`, seat, null);
+  setDeadline(state);
+}
+
+function applyPass(state: GameState, seat: number) {
+  const player = state.players[seat];
+  if (player) emit(state, "pass", `${player.name} পাস দিল`, seat, null);
+  advance(state, 1);
+}
+
+// Friend room, someone left mid-game: no bot takes the seat. Their turns
+// are skipped (a pending +2/+4 still lands on their hand), the remaining
+// friends keep playing, and if only one friend is left they win the round.
+function settleLeftSeats(state: GameState) {
+  if (state.phase !== "playing" || !humanOnlyRoom(state)) return;
+  const active = state.players
+    .map((p, seat) => ({ p, seat }))
+    .filter(({ p }) => !p.left);
+  if (active.length === 1 && state.players.length > 1) {
+    finishRound(state, (active[0] as { seat: number }).seat);
+    return;
+  }
+  let guard = 0;
+  while (state.phase === "playing" && guard++ < 8) {
+    const current = state.players[state.turn];
+    if (!current?.left) break;
+    if (state.pendingDraw > 0) {
+      applyDraw(state, state.turn);
+    } else {
+      emit(state, "pass", `${current.name} নেই — চাল বাদ গেল`, state.turn, null);
+      advance(state, 1);
+    }
+  }
+}
+
+// Removing a seat outside play (lobby/finished) shifts every seat after it,
+// so turn/winner indices must shift too — otherwise the finished overlay
+// crowns the wrong player.
+function splicePlayer(state: GameState, seat: number) {
+  state.players.splice(seat, 1);
+  const shift = (idx: number | null): number | null =>
+    idx === null || idx === seat ? null : idx > seat ? idx - 1 : idx;
+  state.winnerSeat = shift(state.winnerSeat);
+  state.matchWinnerSeat = shift(state.matchWinnerSeat);
+  if (state.turn > seat) state.turn -= 1;
+  if (state.turn >= state.players.length) state.turn = 0;
+}
+
+// One expired turn: bots move, departed seats are skipped, idle humans
+// draw (or take the pending penalty) and pass.
+function applyTimeout(state: GameState) {
+  const seat = state.turn;
+  const player = state.players[seat];
+  if (!player) return;
+  if (botControlled(state, player)) {
+    botMove(state);
+  } else if (player.left) {
+    settleLeftSeats(state);
+  } else {
+    emit(state, "timeout", `${player.name}-এর সময় শেষ!`, seat, null);
+    if (state.pendingDraw > 0) {
+      applyDraw(state, seat);
+    } else if (state.hasDrawn) {
+      applyPass(state, seat);
+    } else {
+      applyDraw(state, seat);
+      if (state.phase === "playing" && state.turn === seat) applyPass(state, seat);
+    }
+  }
+}
+
+function bestColor(player: Player): Color {
+  const counts: Record<Color, number> = { R: 0, Y: 0, G: 0, B: 0 };
+  for (const c of player.hand) if (c.c !== "W") counts[c.c] += 1;
+  return COLORS.reduce((a, b) => (counts[b] > counts[a] ? b : a), "R" as Color);
+}
+
+function botMove(state: GameState) {
+  const seat = state.turn;
+  const player = state.players[seat];
+  if (!player || state.phase !== "playing") return;
+  const level = state.settings.botLevel;
+  const playable = player.hand.filter((c) => canPlay(state, c, player.hand));
+
+  const n = state.players.length;
+  const nextSeat = (((seat + state.direction) % n) + n) % n;
+  const next = state.players[nextSeat];
+  const nextDanger = next !== undefined && next.hand.length <= 2;
+
+  const playChosen = (card: Card) => {
+    const uno = level >= 3 ? true : Math.random() < (level <= 1 ? 0.65 : 0.92);
+    applyPlay(state, seat, card, card.c === "W" ? bestColor(player) : null, uno);
+  };
+
+  if (state.pendingDraw > 0) {
+    if (playable.length > 0 && Math.random() < (level <= 1 ? 0.45 : level >= 3 ? 1 : 0.85)) {
+      const card = playable.sort((a, b) => cardPoints(a) - cardPoints(b))[0];
+      if (card) return playChosen(card);
+    }
+    return applyDraw(state, seat);
+  }
+
+  if (playable.length === 0) {
+    if (state.hasDrawn) return applyPass(state, seat);
+    applyDraw(state, seat);
+    // Play the drawn card right away if it fits.
+    const drawn = player.hand.find((c) => c.id === state.drawnCardId);
+    if (drawn && canPlay(state, drawn, player.hand) && state.phase === "playing" && state.turn === seat) {
+      return playChosen(drawn);
+    }
+    if (state.phase === "playing" && state.turn === seat) applyPass(state, seat);
+    return;
+  }
+
+  if (level <= 1) {
+    const card = playable[Math.floor(Math.random() * playable.length)];
+    if (card) return playChosen(card);
+    return;
+  }
+  // Prefer action cards when the next player is about to win; otherwise shed
+  // high-point cards and keep wilds in reserve.
+  const scored = playable.map((card) => {
+    let score = cardPoints(card);
+    if (card.v === "W") score -= 30;
+    if (card.v === "W4") score -= nextDanger ? -40 : 45;
+    if ((card.v === "S" || card.v === "D" || card.v === "R") && nextDanger) score += 40;
+    if (card.c !== "W" && card.c === state.currentColor) score += 5;
+    score += Math.random() * 8;
+    return { card, score };
+  });
+  scored.sort((a, b) => b.score - a.score);
+  const chosen = scored[0]?.card;
+  if (chosen) playChosen(chosen);
+}
+
+function startRound(state: GameState) {
+  if (state.matchWinnerSeat !== null) {
+    // New match: scores reset, round wins kept for bragging rights.
+    for (const p of state.players) p.score = 0;
+    state.matchWinnerSeat = null;
+  }
+  state.round += 1;
+  state.phase = "playing";
+  state.winnerSeat = null;
+  state.roundScore = 0;
+  state.pendingDraw = 0;
+  state.pendingKind = null;
+  state.direction = 1;
+  state.hasDrawn = false;
+  state.drawnCardId = null;
+  state.deck = buildDeck(state.round);
+  state.discard = [];
+  for (const p of state.players) {
+    p.hand = [];
+    p.left = p.left && !p.isBot ? p.left : false;
+    p.unoArmed = false;
+  }
+  for (let i = 0; i < state.settings.cardsPerPlayer; i++) {
+    for (const p of state.players) {
+      const card = state.deck.pop();
+      if (card) p.hand.push(card);
+    }
+  }
+  // Flip a number card to open.
+  let starter: Card | undefined;
+  const skipped: Card[] = [];
+  while (state.deck.length > 0) {
+    const card = state.deck.pop();
+    if (!card) break;
+    if (/^[0-9]$/.test(card.v)) {
+      starter = card;
+      break;
+    }
+    skipped.push(card);
+  }
+  state.deck = shuffle([...state.deck, ...skipped]);
+  if (starter) {
+    state.discard.push(starter);
+    state.currentColor = starter.c as Color;
+  }
+  const activeSeats = state.players
+    .map((p, seat) => ({ p, seat }))
+    .filter(({ p }) => p.isBot || !p.left)
+    .map(({ seat }) => seat);
+  state.turn =
+    activeSeats[Math.floor(Math.random() * activeSeats.length)] ??
+    Math.floor(Math.random() * state.players.length);
+  setDeadline(state);
+  const first = state.players[state.turn];
+  emit(
+    state,
+    "start",
+    `রাউন্ড ${state.round} শুরু! প্রথম চাল ${first?.name ?? ""}-এর`,
+    state.turn,
+    starter ?? null,
+  );
+}
+
+function newState(settings: Settings): GameState {
+  return {
+    phase: "lobby",
+    settings,
+    players: [],
+    spectators: [],
+    deck: [],
+    discard: [],
+    currentColor: "R",
+    turn: 0,
+    direction: 1,
+    pendingDraw: 0,
+    pendingKind: null,
+    hasDrawn: false,
+    drawnCardId: null,
+    winnerSeat: null,
+    roundScore: 0,
+    round: 0,
+    turnDeadline: null,
+    eventSeq: 0,
+    lastEvent: null,
+    log: [],
+    statsRecordedRound: 0,
+    matchWinnerSeat: null,
+    chatSeq: 0,
+    tournament: null,
+    tournamentRecorded: false,
+  };
+}
+
+// ---------------------------------------------------------------- storage
+
+type RoomRow = typeof schema.rooms.$inferSelect;
+
+async function loadRoom(ctx: Ctx, code: string): Promise<{ row: RoomRow; state: GameState }> {
+  const db = ctx.db<typeof schema>();
+  const rows = await db
+    .select()
+    .from(schema.rooms)
+    .where(eq(schema.rooms.code, code.toUpperCase()))
+    .limit(1);
+  const row = rows[0];
+  if (!row) throw new Error("রুম পাওয়া যায়নি — কোডটা ঠিক আছে তো?");
+  const state = JSON.parse(row.state) as GameState;
+  // Rooms saved before newer house rules existed get sensible defaults.
+  state.settings = Object.assign(
+    {
+      drawUntilPlayable: false,
+      unoPenalty: true,
+      forcePlay: false,
+      wildFourStrict: false,
+      botLevel: 2,
+      targetScore: 0,
+    },
+    state.settings,
+  );
+  // Legacy rooms saved with the removed 7-0 rule: drop the setting, and if a
+  // hand-swap choice was pending, cancel it and pass the turn on so the
+  // game is not stuck waiting for a picker that no longer exists.
+  const legacy = state as GameState & { pendingSwapSeat?: number | null };
+  delete (state.settings as Settings & { sevenZero?: boolean }).sevenZero;
+  // Jump-in was removed entirely: only the turn player may play.
+  delete (state.settings as Settings & { jumpIn?: boolean }).jumpIn;
+  if (legacy.pendingSwapSeat != null && state.phase === "playing" && state.players.length > 1) {
+    const n = state.players.length;
+    state.turn = (((legacy.pendingSwapSeat + state.direction) % n) + n) % n;
+    state.hasDrawn = false;
+    state.drawnCardId = null;
+    setDeadline(state);
+  }
+  delete legacy.pendingSwapSeat;
+  state.pendingKind ??= null;
+  // Legacy room with a pending penalty but no recorded kind: the top
+  // discard card is the +2/+4 that started it — backfill so a Wild +4 can
+  // never counter a +2 (or vice versa) in old rooms either.
+  if (state.pendingDraw > 0 && !state.pendingKind) {
+    const top = topCard(state);
+    if (top && (top.v === "D" || top.v === "W4")) state.pendingKind = top.v;
+  }
+  state.matchWinnerSeat ??= null;
+  state.tournament ??= null;
+  state.tournamentRecorded ??= false;
+  // Old rooms: don't flood chat with events from before server messages existed.
+  state.chatSeq ??= state.eventSeq;
+  for (const p of state.players) {
+    p.unoArmed ??= false;
+    p.avatarKey ??= null;
+  }
+  for (const s of state.spectators) s.avatarKey ??= null;
+  return { row, state };
+}
+
+const CONFLICT_MSG = "আরেকজন একই সময়ে চাল দিয়েছে — স্ক্রিন আপডেট হচ্ছে, আবার চেষ্টা করো";
+
+// Optimistic concurrency: the whole game state is one JSON blob, so a save
+// only lands if the stored state is still the one this request loaded.
+// Without this, two simultaneous moves (a play + a bot drive, two settings
+// taps, a timeout + a play) silently overwrite each other and a card move
+// vanishes. Side effects (chat mirror, stats, bracket) run only after the
+// conditional update commits, so a rejected save leaves no trace; their
+// once-only markers are set before stringifying so they persist with it.
+async function saveRoom(ctx: Ctx, row: RoomRow, state: GameState) {
+  const db = ctx.db<typeof schema>();
+  // Mirror key game events into the room chat as server messages, so every
+  // player sees UNO calls, penalties and wins in realtime talk.
+  const fresh = state.log.filter((e) => e.id > state.chatSeq && SYSTEM_CHAT_KINDS.has(e.kind));
+  state.chatSeq = Math.max(state.chatSeq, state.eventSeq);
+  const statsDue =
+    state.phase === "finished" && state.statsRecordedRound !== state.round;
+  if (statsDue) state.statsRecordedRound = state.round;
+  const tournamentDue =
+    state.phase === "finished" &&
+    !!state.tournament &&
+    !state.tournamentRecorded &&
+    state.winnerSeat !== null;
+  if (tournamentDue) state.tournamentRecorded = true;
+
+  const nextState = JSON.stringify(state);
+  const updated = await db
+    .update(schema.rooms)
+    .set({
+      state: nextState,
+      phase: state.phase,
+      isPublic: state.settings.isPublic ? 1 : 0,
+      updatedAt: new Date(),
+    })
+    .where(and(eq(schema.rooms.id, row.id), eq(schema.rooms.state, row.state)))
+    .returning({ id: schema.rooms.id });
+  if (updated.length === 0) throw new Error(CONFLICT_MSG);
+  row.state = nextState;
+  row.phase = state.phase;
+
+  // Committed. Side effects are best-effort from here: throwing now would
+  // tell the player their move failed when it actually landed.
+  try {
+    for (const entry of fresh) {
+      await db.insert(schema.messages).values({
+        roomId: row.id,
+        senderKey: "server",
+        name: "সার্ভার",
+        avatar: "📢",
+        text: entry.text,
+        kind: "system",
+      });
+    }
+  } catch {
+    /* chat mirror missed; the game log still has the event */
+  }
+  if (statsDue) {
+    try {
+      await recordStats(ctx, state);
+    } catch {
+      /* marker already persisted, so stats cannot double-count */
+    }
+  }
+  if (tournamentDue) {
+    try {
+      await recordTournamentWinner(ctx, state);
+    } catch {
+      /* bracket reconcile on the next tournament poll records it */
+    }
+  }
+  ctx.invalidateQueries();
+}
+
+async function recordStats(ctx: Ctx, state: GameState) {
+  const db = ctx.db<typeof schema>();
+  // Persist the marker so a later save doesn't double-count.
+  for (const [seat, p] of state.players.entries()) {
+    if (p.isBot) continue;
+    const existing = await db
+      .select()
+      .from(schema.playerStats)
+      .where(eq(schema.playerStats.identityKey, p.key))
+      .limit(1);
+    const prev = existing[0];
+    const values = {
+      identityKey: p.key,
+      name: p.name,
+      avatar: p.avatar,
+      avatarKey: p.avatarKey ?? null,
+      wins: (prev?.wins ?? 0) + (seat === state.winnerSeat ? 1 : 0),
+      games: (prev?.games ?? 0) + 1,
+      points: (prev?.points ?? 0) + (seat === state.winnerSeat ? state.roundScore : 0),
+      updatedAt: new Date(),
+    };
+    if (prev) {
+      await db
+        .update(schema.playerStats)
+        .set(values)
+        .where(eq(schema.playerStats.identityKey, p.key));
+    } else {
+      await db.insert(schema.playerStats).values(values);
+    }
+  }
+}
+
+// ---------------------------------------------------------------- views
+
+const cardSchema = z.object({ id: z.string(), c: z.string(), v: z.string() });
+const settingsSchema = z.object({
+  cardsPerPlayer: z.number(),
+  maxPlayers: z.number(),
+  timerSec: z.number(),
+  stacking: z.boolean(),
+  isPublic: z.boolean(),
+  drawUntilPlayable: z.boolean(),
+  unoPenalty: z.boolean(),
+  forcePlay: z.boolean(),
+  wildFourStrict: z.boolean(),
+  botLevel: z.number(),
+  targetScore: z.number(),
+});
+const roomViewSchema = z.object({
+  code: z.string(),
+  phase: z.enum(["lobby", "playing", "finished"]),
+  settings: settingsSchema,
+  isHost: z.boolean(),
+  role: z.enum(["player", "spectator", "none"]),
+  mySeat: z.number(),
+  players: z.array(
+    z.object({
+      seat: z.number(),
+      name: z.string(),
+      avatar: z.string(),
+      avatarUrl: z.string().nullable(),
+      isBot: z.boolean(),
+      left: z.boolean(),
+      handCount: z.number(),
+      score: z.number(),
+      wins: z.number(),
+      isMe: z.boolean(),
+      isHost: z.boolean(),
+      isTurn: z.boolean(),
+      unoArmed: z.boolean(),
+      level: z.number(),
+    }),
+  ),
+  voice: z.array(z.object({ seat: z.number(), muted: z.boolean() })),
+  tournament: z
+    .object({ code: z.string(), matchId: z.string() })
+    .nullable(),
+  myUnoArmed: z.boolean(),
+  spectators: z.array(
+    z.object({
+      name: z.string(),
+      avatar: z.string(),
+      avatarUrl: z.string().nullable(),
+      isMe: z.boolean(),
+    }),
+  ),
+  myHand: z.array(cardSchema),
+  playableIds: z.array(z.string()),
+  topCard: cardSchema.nullable(),
+  currentColor: z.string(),
+  deckCount: z.number(),
+  pendingDraw: z.number(),
+  pendingKind: z.enum(["D", "W4"]).nullable(),
+  direction: z.number(),
+  turnSeat: z.number(),
+  hasDrawn: z.boolean(),
+  drawnCardId: z.string().nullable(),
+  winnerSeat: z.number().nullable(),
+  matchWinnerSeat: z.number().nullable(),
+  roundScore: z.number(),
+  round: z.number(),
+  turnDeadline: z.number().nullable(),
+  serverNow: z.number(),
+  eventSeq: z.number(),
+  lastEvent: z
+    .object({
+      id: z.number(),
+      kind: z.string(),
+      text: z.string(),
+      seat: z.number(),
+      card: cardSchema.nullable(),
+      at: z.number(),
+    })
+    .nullable(),
+  log: z.array(z.object({ id: z.number(), text: z.string(), kind: z.string(), at: z.number() })),
+  messages: z.array(
+    z.object({
+      id: z.number(),
+      name: z.string(),
+      avatar: z.string(),
+      avatarUrl: z.string().nullable(),
+      text: z.string(),
+      kind: z.string(),
+      mine: z.boolean(),
+      at: z.number(),
+    }),
+  ),
+});
+type RoomView = z.infer<typeof roomViewSchema>;
+
+async function roomView(
+  ctx: Ctx,
+  row: RoomRow,
+  state: GameState,
+  me: string,
+): Promise<RoomView> {
+  const db = ctx.db<typeof schema>();
+  const msgs = await db
+    .select()
+    .from(schema.messages)
+    .where(eq(schema.messages.roomId, row.id))
+    .orderBy(desc(schema.messages.id))
+    .limit(60);
+  const urls = await avatarUrls(ctx, [
+    ...state.players.map((p) => p.avatarKey),
+    ...state.spectators.map((s) => s.avatarKey),
+    ...msgs.map((m) => m.avatarKey),
+  ]);
+  const urlFor = (key: string | null | undefined) => (key ? (urls.get(key) ?? null) : null);
+  const mySeat = state.players.findIndex((p) => p.key === me);
+  const mePlayer = mySeat >= 0 ? state.players[mySeat] : undefined;
+  const isSpectator = state.spectators.some((s) => s.key === me);
+  const myTurn = state.phase === "playing" && mySeat === state.turn;
+  const humanKeys = state.players.filter((p) => !p.isBot).map((p) => p.key);
+  const statRows = humanKeys.length
+    ? await db
+        .select()
+        .from(schema.playerStats)
+        .where(inArray(schema.playerStats.identityKey, humanKeys))
+    : [];
+  const levelByKey = new Map(
+    statRows.map((r) => [r.identityKey, levelInfo(r.wins, r.games, r.points).level]),
+  );
+  const voiceRows = await db
+    .select()
+    .from(schema.voiceSignals)
+    .where(
+      and(
+        eq(schema.voiceSignals.roomCode, row.code),
+        gt(schema.voiceSignals.createdAt, new Date(Date.now() - 20000)),
+      ),
+    )
+    .orderBy(desc(schema.voiceSignals.id))
+    .limit(80);
+  const voiceBySeat = new Map<number, { seat: number; muted: boolean }>();
+  const voiceSeenSeats = new Set<number>();
+  for (const r of voiceRows) {
+    if (r.kind !== "presence" && r.kind !== "leave") continue;
+    if (voiceSeenSeats.has(r.fromSeat)) continue;
+    voiceSeenSeats.add(r.fromSeat);
+    if (r.kind === "presence" && state.players[r.fromSeat] && !state.players[r.fromSeat]?.isBot) {
+      let muted = false;
+      try {
+        muted = !!(JSON.parse(r.payload) as { muted?: boolean }).muted;
+      } catch { /* ignore */ }
+      voiceBySeat.set(r.fromSeat, { seat: r.fromSeat, muted });
+    }
+  }
+  return {
+    code: row.code,
+    phase: state.phase,
+    settings: state.settings,
+    isHost: row.hostKey === me,
+    role: mySeat >= 0 ? "player" : isSpectator ? "spectator" : "none",
+    mySeat,
+    players: state.players.map((p, seat) => ({
+      seat,
+      name: p.name,
+      avatar: p.avatar,
+      avatarUrl: urlFor(p.avatarKey),
+      isBot: p.isBot,
+      left: p.left,
+      handCount: p.hand.length,
+      score: p.score,
+      wins: p.wins,
+      isMe: p.key === me,
+      isHost: p.key === row.hostKey,
+      isTurn: state.phase === "playing" && state.turn === seat,
+      unoArmed: p.unoArmed ?? false,
+      level: p.isBot ? 0 : (levelByKey.get(p.key) ?? 1),
+    })),
+    voice: [...voiceBySeat.values()].sort((a, b) => a.seat - b.seat),
+    tournament: state.tournament
+      ? { code: state.tournament.code, matchId: state.tournament.matchId }
+      : null,
+    myUnoArmed: mePlayer?.unoArmed ?? false,
+    spectators: state.spectators.map((s) => ({
+      name: s.name,
+      avatar: s.avatar,
+      avatarUrl: urlFor(s.avatarKey),
+      isMe: s.key === me,
+    })),
+    myHand: mePlayer ? mePlayer.hand : [],
+    // Only the turn player may play — no out-of-turn plays of any kind.
+    playableIds:
+      mePlayer && myTurn
+        ? mePlayer.hand.filter((c) => canPlay(state, c, mePlayer.hand)).map((c) => c.id)
+        : [],
+    topCard: topCard(state),
+    currentColor: state.currentColor,
+    deckCount: state.deck.length,
+    pendingDraw: state.pendingDraw,
+    pendingKind: state.pendingKind ?? null,
+    direction: state.direction,
+    turnSeat: state.turn,
+    hasDrawn: myTurn ? state.hasDrawn : false,
+    drawnCardId: myTurn ? state.drawnCardId : null,
+    winnerSeat: state.winnerSeat,
+    matchWinnerSeat: state.matchWinnerSeat,
+    roundScore: state.roundScore,
+    round: state.round,
+    turnDeadline: state.turnDeadline,
+    serverNow: Date.now(),
+    eventSeq: state.eventSeq,
+    lastEvent: state.lastEvent,
+    log: state.log.slice(-25),
+    messages: msgs
+      .reverse()
+      .map((m) => ({
+        id: m.id,
+        name: m.name,
+        avatar: m.avatar,
+        avatarUrl: urlFor(m.avatarKey),
+        text: m.text,
+        kind: m.kind,
+        mine: m.senderKey === me,
+        at: m.createdAt.getTime(),
+      })),
+  };
+}
+
+// ---------------------------------------------------------------- inputs
+
+const clientKey = z.string().min(8).max(80);
+const codeInput = z.string().trim().min(4).max(8);
+const nameInput = z.string().trim().min(1).max(24);
+const avatarInput = z.string().min(1).max(8);
+const avatarKeyInput = z.string().max(120).nullable().optional();
+const settingsInput = z.object({
+  cardsPerPlayer: z.union([
+    z.literal(7),
+    z.literal(8),
+    z.literal(10),
+    z.literal(15),
+    z.literal(20),
+  ]),
+  maxPlayers: z.number().int().min(2).max(4),
+  timerSec: z.union([z.literal(0), z.literal(15), z.literal(30), z.literal(60)]),
+  stacking: z.boolean(),
+  isPublic: z.boolean(),
+  drawUntilPlayable: z.boolean().default(false),
+  unoPenalty: z.boolean().default(true),
+  forcePlay: z.boolean().default(false),
+  wildFourStrict: z.boolean().default(false),
+  botLevel: z.number().int().min(1).max(3).default(2),
+  targetScore: z.union([z.literal(0), z.literal(100), z.literal(200), z.literal(500)]).default(0),
+});
+
+function makeCode(): string {
+  const chars = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
+  let code = "";
+  for (let i = 0; i < 6; i++) code += chars[Math.floor(Math.random() * chars.length)];
+  return code;
+}
+
+function addBot(state: GameState) {
+  const used = new Set(state.players.map((p) => p.name));
+  const idx = BOT_NAMES.findIndex((n) => !used.has(n));
+  const i = idx >= 0 ? idx : state.players.length;
+  state.players.push({
+    key: `bot:${Math.random().toString(36).slice(2, 10)}`,
+    name: BOT_NAMES[i % BOT_NAMES.length] as string,
+    avatar: BOT_AVATARS[i % BOT_AVATARS.length] as string,
+    avatarKey: null,
+    isBot: true,
+    left: false,
+    hand: [],
+    score: 0,
+    wins: 0,
+    unoArmed: false,
+  });
+}
+
+function requireHost(row: RoomRow, me: string) {
+  if (row.hostKey !== me) throw new Error("শুধু হোস্ট এটা করতে পারবে");
+}
+
+function requireTurn(state: GameState, me: string): number {
+  if (state.phase !== "playing") throw new Error("খেলা চলছে না");
+  const seat = state.players.findIndex((p) => p.key === me);
+  if (seat < 0) throw new Error("তুমি এই রুমের খেলোয়াড় না");
+  if (seat !== state.turn) throw new Error("এখন তোমার চাল না");
+  return seat;
+}
+
+// ---------------------------------------------------------------- tournament
+// Single-elimination bracket (2, 3 or 4 entrants; older 8-player brackets
+// still finish). Every match is a real 1v1 UNO room with both seats
+// pre-filled; one round decides the match and the winner advances
+// automatically when that room finishes. With 3 entrants one player gets a
+// bye straight into the final and the other two play the semifinal.
+
+interface Entrant {
+  key: string;
+  name: string;
+  avatar: string;
+  avatarKey: string | null;
+  isBot: boolean;
+}
+interface TMatch {
+  id: string;
+  round: number;
+  slot: number;
+  a: number | null;
+  b: number | null;
+  winner: number | null;
+  roomCode: string | null;
+  status: "waiting" | "ready" | "playing" | "done";
+}
+interface TournamentState {
+  name: string;
+  size: number;
+  phase: "open" | "playing" | "finished";
+  entrants: Entrant[];
+  matches: TMatch[];
+  champion: number | null;
+  lastBotAdvance: number;
+}
+type TournamentRow = typeof schema.tournaments.$inferSelect;
+
+function tournamentRounds(size: number): number {
+  if (size <= 2) return 1;
+  if (size === 3) return 2;
+  return Math.log2(size);
+}
+
+function buildMatches(size: number, entrants: Entrant[]): TMatch[] {
+  if (size === 3) {
+    // Entrants are shuffled before this runs, so the bye (entrant 2, seeded
+    // straight into the final) is random. The semifinal winner fills slot b.
+    return [
+      { id: "r0m0", round: 0, slot: 0, a: 0, b: 1, winner: null, roomCode: null, status: "ready" },
+      { id: "r1m0", round: 1, slot: 0, a: 2, b: null, winner: null, roomCode: null, status: "waiting" },
+    ];
+  }
+  const rounds = tournamentRounds(size);
+  const matches: TMatch[] = [];
+  for (let round = 0; round < rounds; round++) {
+    const count = size / Math.pow(2, round + 1);
+    for (let slot = 0; slot < count; slot++) {
+      matches.push({
+        id: `r${round}m${slot}`,
+        round,
+        slot,
+        a: round === 0 ? slot * 2 : null,
+        b: round === 0 ? slot * 2 + 1 : null,
+        winner: null,
+        roomCode: null,
+        status: round === 0 ? "ready" : "waiting",
+      });
+    }
+  }
+  void entrants;
+  return matches;
+}
+
+function advanceBracket(t: TournamentState) {
+  const rounds = tournamentRounds(t.size);
+  for (const m of t.matches) {
+    if (m.status !== "done" || m.winner === null) continue;
+    if (m.round === rounds - 1) {
+      t.champion = m.winner;
+      t.phase = "finished";
+      continue;
+    }
+    const next = t.matches.find(
+      (x) => x.round === m.round + 1 && x.slot === Math.floor(m.slot / 2),
+    );
+    if (!next) continue;
+    // 3-player bracket: slot a of the final is the bye player, so the
+    // semifinal winner takes slot b instead of the usual slot mapping.
+    if (t.size === 3) next.b = m.winner;
+    else if (m.slot % 2 === 0) next.a = m.winner;
+    else next.b = m.winner;
+    if (next.a !== null && next.b !== null && next.status === "waiting") {
+      next.status = "ready";
+    }
+  }
+}
+
+async function loadTournament(
+  ctx: Ctx,
+  code: string,
+): Promise<{ row: TournamentRow; t: TournamentState }> {
+  const db = ctx.db<typeof schema>();
+  const rows = await db
+    .select()
+    .from(schema.tournaments)
+    .where(eq(schema.tournaments.code, code.toUpperCase()))
+    .limit(1);
+  const row = rows[0];
+  if (!row) throw new Error("টুর্নামেন্ট পাওয়া যায়নি — কোডটা ঠিক আছে তো?");
+  const t = JSON.parse(row.state) as TournamentState;
+  t.lastBotAdvance ??= 0;
+  return { row, t };
+}
+
+async function saveTournament(ctx: Ctx, row: TournamentRow, t: TournamentState) {
+  const db = ctx.db<typeof schema>();
+  // Same optimistic-concurrency guard as rooms: two matches finishing at
+  // once must not overwrite each other's bracket result.
+  const nextState = JSON.stringify(t);
+  const updated = await db
+    .update(schema.tournaments)
+    .set({ state: nextState, phase: t.phase, updatedAt: new Date() })
+    .where(and(eq(schema.tournaments.id, row.id), eq(schema.tournaments.state, row.state)))
+    .returning({ id: schema.tournaments.id });
+  if (updated.length === 0) throw new Error(CONFLICT_MSG);
+  row.state = nextState;
+  row.phase = t.phase;
+  ctx.invalidateQueries();
+}
+
+const tournamentViewSchema = z.object({
+  code: z.string(),
+  name: z.string(),
+  size: z.number(),
+  phase: z.enum(["open", "playing", "finished"]),
+  isHost: z.boolean(),
+  myEntrant: z.number(),
+  champion: z.number().nullable(),
+  entrants: z.array(
+    z.object({
+      index: z.number(),
+      name: z.string(),
+      avatar: z.string(),
+      avatarUrl: z.string().nullable(),
+      isBot: z.boolean(),
+      isMe: z.boolean(),
+      level: z.number(),
+    }),
+  ),
+  matches: z.array(
+    z.object({
+      id: z.string(),
+      round: z.number(),
+      slot: z.number(),
+      a: z.number().nullable(),
+      b: z.number().nullable(),
+      winner: z.number().nullable(),
+      roomCode: z.string().nullable(),
+      status: z.enum(["waiting", "ready", "playing", "done"]),
+    }),
+  ),
+});
+type TournamentView = z.infer<typeof tournamentViewSchema>;
+
+async function tournamentView(
+  ctx: Ctx,
+  row: TournamentRow,
+  t: TournamentState,
+  me: string,
+): Promise<TournamentView> {
+  const db = ctx.db<typeof schema>();
+  const urls = await avatarUrls(ctx, t.entrants.map((e) => e.avatarKey));
+  const humanKeys = t.entrants.filter((e) => !e.isBot).map((e) => e.key);
+  const statRows = humanKeys.length
+    ? await db
+        .select()
+        .from(schema.playerStats)
+        .where(inArray(schema.playerStats.identityKey, humanKeys))
+    : [];
+  const levelByKey = new Map(
+    statRows.map((r) => [r.identityKey, levelInfo(r.wins, r.games, r.points).level]),
+  );
+  return {
+    code: row.code,
+    name: t.name,
+    size: t.size,
+    phase: t.phase,
+    isHost: row.hostKey === me,
+    myEntrant: t.entrants.findIndex((e) => e.key === me),
+    champion: t.champion,
+    entrants: t.entrants.map((e, index) => ({
+      index,
+      name: e.name,
+      avatar: e.avatar,
+      avatarUrl: e.avatarKey ? (urls.get(e.avatarKey) ?? null) : null,
+      isBot: e.isBot,
+      isMe: e.key === me,
+      level: e.isBot ? 0 : (levelByKey.get(e.key) ?? 1),
+    })),
+    matches: t.matches.map((m) => ({ ...m })),
+  };
+}
+
+const TOURNAMENT_SETTINGS: Settings = {
+  cardsPerPlayer: 7,
+  maxPlayers: 2,
+  timerSec: 30,
+  stacking: true,
+  isPublic: false,
+  drawUntilPlayable: false,
+  unoPenalty: true,
+  forcePlay: false,
+  wildFourStrict: false,
+  botLevel: 2,
+  targetScore: 0,
+};
+
+// Creates (or returns) the 1v1 room for a ready match, both seats filled.
+async function ensureMatchRoom(
+  ctx: Ctx,
+  tRow: TournamentRow,
+  t: TournamentState,
+  match: TMatch,
+): Promise<{ row: RoomRow; state: GameState }> {
+  if (match.roomCode) {
+    try {
+      return await loadRoom(ctx, match.roomCode);
+    } catch {
+      match.roomCode = null; // room was cleaned up; recreate below
+    }
+  }
+  const a = match.a !== null ? t.entrants[match.a] : undefined;
+  const b = match.b !== null ? t.entrants[match.b] : undefined;
+  if (!a || !b || match.a === null || match.b === null)
+    throw new Error("ম্যাচের দুই খেলোয়াড় এখনো ঠিক হয়নি");
+  const db = ctx.db<typeof schema>();
+  const state = newState({ ...TOURNAMENT_SETTINGS });
+  for (const e of [a, b]) {
+    state.players.push({
+      key: e.key,
+      name: e.name,
+      avatar: e.avatar,
+      avatarKey: e.avatarKey,
+      isBot: e.isBot,
+      left: false,
+      hand: [],
+      score: 0,
+      wins: 0,
+      unoArmed: false,
+    });
+  }
+  state.tournament = { code: tRow.code, matchId: match.id, entrants: [match.a, match.b] };
+  startRound(state);
+  const hostKey = !a.isBot ? a.key : !b.isBot ? b.key : tRow.hostKey;
+  let row: RoomRow | undefined;
+  for (let attempt = 0; attempt < 8 && !row; attempt++) {
+    const inserted = await db
+      .insert(schema.rooms)
+      .values({
+        code: makeCode(),
+        hostKey,
+        phase: state.phase,
+        isPublic: 0,
+        state: JSON.stringify(state),
+      })
+      .onConflictDoNothing()
+      .returning();
+    row = inserted[0];
+  }
+  if (!row) throw new Error("ম্যাচের রুম তৈরি করা গেল না, আবার চেষ্টা করো");
+  match.roomCode = row.code;
+  match.status = "playing";
+  await saveTournament(ctx, tRow, t);
+  await saveRoom(ctx, row, state);
+  return { row, state };
+}
+
+// Called from saveRoom after a finished tournament match commits (the
+// tournamentRecorded flag is already persisted with the room). Retries on
+// bracket conflicts so simultaneous match finishes both land.
+async function recordTournamentWinner(ctx: Ctx, state: GameState) {
+  if (state.phase !== "finished" || !state.tournament || state.winnerSeat === null)
+    return;
+  const winnerEntrant = state.tournament.entrants[state.winnerSeat] ?? null;
+  for (let attempt = 0; attempt < 4; attempt++) {
+    try {
+      const { row, t } = await loadTournament(ctx, state.tournament.code);
+      const match = t.matches.find((m) => m.id === state.tournament?.matchId);
+      if (!match || match.status === "done") return;
+      match.winner = winnerEntrant;
+      match.status = "done";
+      advanceBracket(t);
+      await saveTournament(ctx, row, t);
+      return;
+    } catch (e) {
+      if (e instanceof Error && e.message === CONFLICT_MSG) continue;
+      return; // Tournament already gone; the room result still stands.
+    }
+  }
+}
+
+// Drives bot-vs-bot matches a few moves at a time so viewers can watch the
+// bracket fill in. Human matches are driven from their own room screen.
+async function advanceTournamentBots(ctx: Ctx, tRow: TournamentRow, t: TournamentState) {
+  if (t.phase !== "playing") return;
+  const now = Date.now();
+  if (now - t.lastBotAdvance < 900) return;
+  let touched = false;
+  for (const match of t.matches) {
+    if (match.a === null || match.b === null || match.status === "done") continue;
+    const a = t.entrants[match.a];
+    const b = t.entrants[match.b];
+    const botVsBot = !!a?.isBot && !!b?.isBot;
+    if (match.status === "ready") {
+      if (!botVsBot) continue;
+      try {
+        await ensureMatchRoom(ctx, tRow, t, match);
+        touched = true;
+      } catch {
+        /* a concurrent poll may have created it; next poll reconciles */
+      }
+      continue;
+    }
+    if (match.status === "playing" && match.roomCode) {
+      try {
+        const { row, state } = await loadRoom(ctx, match.roomCode);
+        if (state.phase === "finished" && state.winnerSeat !== null) {
+          // Reconcile: the room finished but the bracket never recorded it
+          // (a save raced or failed) — record it now so the bracket can
+          // never stall on a finished match.
+          match.winner = state.tournament?.entrants[state.winnerSeat] ?? null;
+          match.status = "done";
+          advanceBracket(t);
+          touched = true;
+          continue;
+        }
+        if (state.phase !== "playing") continue;
+        let moves = 0;
+        if (botVsBot) {
+          while (
+            state.phase === "playing" &&
+            moves < 4 &&
+            state.players[state.turn] &&
+            botControlled(state, state.players[state.turn] as Player)
+          ) {
+            botMove(state);
+            moves += 1;
+          }
+        } else if (state.turnDeadline !== null && now > state.turnDeadline) {
+          // Human match nobody is watching (both left the room screen):
+          // resolve the expired turn so the bracket keeps moving instead
+          // of waiting forever. The 30s timer only starts once a player
+          // opens the match room.
+          applyTimeout(state);
+          moves = 1;
+        }
+        if (moves > 0) {
+          await saveRoom(ctx, row, state);
+          touched = true;
+        }
+      } catch (e) {
+        if (e instanceof Error && e.message === CONFLICT_MSG) continue;
+        if (!botVsBot) continue;
+        match.roomCode = null;
+        match.status = "ready";
+        touched = true;
+      }
+    }
+  }
+  if (touched) {
+    t.lastBotAdvance = now;
+    // Reload bracket state: saveRoom may have recorded a winner into it,
+    // and our in-memory copy may be stale. Merge: keep any match result
+    // we just reconciled that the fresh copy does not have yet.
+    try {
+      const fresh = await loadTournament(ctx, tRow.code);
+      for (const m of t.matches) {
+        const fm = fresh.t.matches.find((x) => x.id === m.id);
+        if (fm && m.status === "done" && fm.status !== "done") {
+          fm.winner = m.winner;
+          fm.status = "done";
+        }
+        if (fm && !fm.roomCode && m.roomCode) {
+          fm.roomCode = m.roomCode;
+          if (fm.status === "ready") fm.status = "playing";
+        }
+      }
+      advanceBracket(fresh.t);
+      fresh.t.lastBotAdvance = now;
+      await saveTournament(ctx, fresh.row, fresh.t);
+      Object.assign(t, fresh.t);
+      tRow.state = fresh.row.state;
+    } catch {
+      /* next poll retries; room results are already committed */
+    }
+  }
+}
+
+// ---------------------------------------------------------------- actions
+
+export const Actions = {
+  listLobby: defineAction({
+    description: "Lists public UNO rooms, the caller's own rooms, and the leaderboard.",
+    request: z.object({ clientKey }),
+    response: z.object({
+      rooms: z.array(
+        z.object({
+          code: z.string(),
+          hostName: z.string(),
+          playerCount: z.number(),
+          maxPlayers: z.number(),
+          phase: z.string(),
+          isPublic: z.boolean(),
+          cardsPerPlayer: z.number(),
+          mine: z.boolean(),
+          updatedAt: z.number(),
+        }),
+      ),
+      leaderboard: z.array(
+        z.object({
+          name: z.string(),
+          avatar: z.string(),
+          avatarUrl: z.string().nullable(),
+          wins: z.number(),
+          games: z.number(),
+          points: z.number(),
+          level: z.number(),
+        }),
+      ),
+      me: z.object({
+        wins: z.number(),
+        games: z.number(),
+        points: z.number(),
+        level: levelSchema,
+        rank: z.number().nullable(),
+      }),
+      tournaments: z.array(
+        z.object({
+          code: z.string(),
+          name: z.string(),
+          size: z.number(),
+          phase: z.string(),
+          entrantCount: z.number(),
+          mine: z.boolean(),
+          championName: z.string().nullable(),
+        }),
+      ),
+    }),
+    async handler(ctx, args) {
+      const me = identityKey(ctx, args.clientKey);
+      const db = ctx.db<typeof schema>();
+      const rows = await db
+        .select()
+        .from(schema.rooms)
+        .orderBy(desc(schema.rooms.updatedAt))
+        .limit(80);
+      const rooms = [];
+      for (const row of rows) {
+        let state: GameState;
+        try {
+          state = JSON.parse(row.state) as GameState;
+        } catch {
+          continue;
+        }
+        const mine = state.players.some((p) => p.key === me) || row.hostKey === me;
+        const joinable = state.phase !== "playing" && state.players.length < state.settings.maxPlayers;
+        if (!mine && !(state.settings.isPublic && joinable)) continue;
+        const host = state.players.find((p) => p.key === row.hostKey);
+        rooms.push({
+          code: row.code,
+          hostName: host?.name ?? "—",
+          playerCount: state.players.length,
+          maxPlayers: state.settings.maxPlayers,
+          phase: state.phase,
+          isPublic: state.settings.isPublic,
+          cardsPerPlayer: state.settings.cardsPerPlayer,
+          mine,
+          updatedAt: row.updatedAt.getTime(),
+        });
+        if (rooms.length >= 30) break;
+      }
+      const stats = await db
+        .select()
+        .from(schema.playerStats)
+        .orderBy(desc(schema.playerStats.wins), desc(schema.playerStats.points))
+        .limit(15);
+      const urls = await avatarUrls(ctx, stats.map((s) => s.avatarKey));
+      const myStatRows = await db
+        .select()
+        .from(schema.playerStats)
+        .where(eq(schema.playerStats.identityKey, me))
+        .limit(1);
+      const myStats = myStatRows[0];
+      const allStats = await db.select().from(schema.playerStats);
+      const myRank = myStats
+        ? allStats.filter(
+            (r) =>
+              r.wins > myStats.wins ||
+              (r.wins === myStats.wins && r.points > myStats.points),
+          ).length + 1
+        : null;
+      const tRows = await db
+        .select()
+        .from(schema.tournaments)
+        .orderBy(desc(schema.tournaments.updatedAt))
+        .limit(20);
+      const tournaments = [];
+      for (const t of tRows) {
+        let ts: TournamentState;
+        try {
+          ts = JSON.parse(t.state) as TournamentState;
+        } catch {
+          continue;
+        }
+        const mine = ts.entrants.some((e) => e.key === me) || t.hostKey === me;
+        if (!mine && ts.phase !== "open") continue;
+        tournaments.push({
+          code: t.code,
+          name: ts.name,
+          size: ts.size,
+          phase: ts.phase,
+          entrantCount: ts.entrants.length,
+          mine,
+          championName:
+            ts.champion !== null ? (ts.entrants[ts.champion]?.name ?? null) : null,
+        });
+        if (tournaments.length >= 10) break;
+      }
+      return {
+        rooms,
+        leaderboard: stats.map((s) => ({
+          name: s.name,
+          avatar: s.avatar,
+          avatarUrl: s.avatarKey ? (urls.get(s.avatarKey) ?? null) : null,
+          wins: s.wins,
+          games: s.games,
+          points: s.points,
+          level: levelInfo(s.wins, s.games, s.points).level,
+        })),
+        me: {
+          wins: myStats?.wins ?? 0,
+          games: myStats?.games ?? 0,
+          points: myStats?.points ?? 0,
+          level: levelInfo(myStats?.wins ?? 0, myStats?.games ?? 0, myStats?.points ?? 0),
+          rank: myRank,
+        },
+        tournaments,
+      };
+    },
+  }),
+
+  createRoom: defineAction({
+    description: "Creates a UNO room with the chosen settings, optionally adding bots and starting immediately.",
+    request: z.object({
+      clientKey,
+      name: nameInput,
+      avatar: avatarInput,
+      avatarKey: avatarKeyInput,
+      settings: settingsInput,
+      bots: z.number().int().min(0).max(3).default(0),
+      autoStart: z.boolean().default(false),
+    }),
+    response: z.object({ code: z.string(), room: roomViewSchema }),
+    async handler(ctx, args) {
+      const me = identityKey(ctx, args.clientKey);
+      const db = ctx.db<typeof schema>();
+      // Clean up week-old rooms.
+      const cutoff = new Date(Date.now() - 7 * 24 * 3600 * 1000);
+      const stale = await db
+        .select({ id: schema.rooms.id, code: schema.rooms.code })
+        .from(schema.rooms)
+        .where(lt(schema.rooms.updatedAt, cutoff));
+      for (const s of stale) {
+        await db.delete(schema.messages).where(eq(schema.messages.roomId, s.id));
+        await db
+          .delete(schema.voiceSignals)
+          .where(eq(schema.voiceSignals.roomCode, s.code));
+        await db.delete(schema.rooms).where(eq(schema.rooms.id, s.id));
+      }
+      await db
+        .delete(schema.tournaments)
+        .where(lt(schema.tournaments.updatedAt, cutoff));
+
+      const state = newState(args.settings);
+      state.players.push({
+        key: me,
+        name: args.name,
+        avatar: args.avatar,
+        avatarKey: await validAvatarKey(ctx, args.avatarKey),
+        isBot: false,
+        left: false,
+        hand: [],
+        score: 0,
+        wins: 0,
+        unoArmed: false,
+      });
+      const botCount = Math.min(args.bots, args.settings.maxPlayers - 1);
+      for (let i = 0; i < botCount; i++) addBot(state);
+      if (args.autoStart && state.players.length >= 2) startRound(state);
+
+      let row: RoomRow | undefined;
+      for (let attempt = 0; attempt < 8 && !row; attempt++) {
+        const inserted = await db
+          .insert(schema.rooms)
+          .values({
+            code: makeCode(),
+            hostKey: me,
+            phase: state.phase,
+            isPublic: args.settings.isPublic ? 1 : 0,
+            state: JSON.stringify(state),
+          })
+          .onConflictDoNothing()
+          .returning();
+        row = inserted[0];
+      }
+      if (!row) throw new Error("রুম তৈরি করা গেল না, আবার চেষ্টা করো");
+      // Posts the round-start server message to chat when auto-started.
+      await saveRoom(ctx, row, state);
+      return { code: row.code, room: await roomView(ctx, row, state, me) };
+    },
+  }),
+
+  joinRoom: defineAction({
+    description: "Joins a UNO room by code as a player if a seat is free, otherwise as a spectator; reconnects existing players.",
+    request: z.object({
+      clientKey,
+      code: codeInput,
+      name: nameInput,
+      avatar: avatarInput,
+      avatarKey: avatarKeyInput,
+    }),
+    response: z.object({ code: z.string(), room: roomViewSchema }),
+    async handler(ctx, args) {
+      const me = identityKey(ctx, args.clientKey);
+      const { row, state } = await loadRoom(ctx, args.code);
+      const photoKey = await validAvatarKey(ctx, args.avatarKey);
+      const existing = state.players.find((p) => p.key === me);
+      if (existing) {
+        existing.name = args.name;
+        existing.avatar = args.avatar;
+        existing.avatarKey = photoKey;
+        existing.left = false;
+      } else if (state.phase !== "playing" && state.players.length < state.settings.maxPlayers) {
+        state.spectators = state.spectators.filter((s) => s.key !== me);
+        state.players.push({
+          key: me,
+          name: args.name,
+          avatar: args.avatar,
+          avatarKey: photoKey,
+          isBot: false,
+          left: false,
+          hand: [],
+          score: 0,
+          wins: 0,
+          unoArmed: false,
+        });
+        emit(state, "join", `${args.name} রুমে ঢুকল`, state.players.length - 1, null);
+      } else {
+        const spec = state.spectators.find((s) => s.key === me);
+        if (spec) {
+          spec.name = args.name;
+          spec.avatar = args.avatar;
+          spec.avatarKey = photoKey;
+        } else {
+          if (state.spectators.length >= 20)
+            throw new Error("দর্শক ভরে গেছে — একটু পরে আবার চেষ্টা করো");
+          state.spectators.push({ key: me, name: args.name, avatar: args.avatar, avatarKey: photoKey });
+        }
+      }
+      await saveRoom(ctx, row, state);
+      return { code: row.code, room: await roomView(ctx, row, state, me) };
+    },
+  }),
+
+  getRoom: defineAction({
+    description: "Returns the sanitized room view: the caller's own hand and public table state.",
+    request: z.object({ clientKey, code: codeInput }),
+    response: z.object({ room: roomViewSchema.nullable() }),
+    async handler(ctx, args) {
+      const me = identityKey(ctx, args.clientKey);
+      try {
+        const { row, state } = await loadRoom(ctx, args.code);
+        return { room: await roomView(ctx, row, state, me) };
+      } catch {
+        return { room: null };
+      }
+    },
+  }),
+
+  updateSettings: defineAction({
+    description: "Host updates room settings while in the lobby.",
+    request: z.object({ clientKey, code: codeInput, settings: settingsInput }),
+    response: z.object({ room: roomViewSchema }),
+    async handler(ctx, args) {
+      const me = identityKey(ctx, args.clientKey);
+      const { row, state } = await loadRoom(ctx, args.code);
+      requireHost(row, me);
+      if (state.phase === "playing") throw new Error("খেলা চলাকালীন সেটিং বদলানো যাবে না");
+      if (args.settings.maxPlayers < state.players.length)
+        throw new Error("খেলোয়াড় সংখ্যার চেয়ে কম সিট রাখা যাবে না");
+      state.settings = args.settings;
+      await saveRoom(ctx, row, state);
+      return { room: await roomView(ctx, row, state, me) };
+    },
+  }),
+
+  // No addBot action: friend rooms are human-only. Bots only enter through
+  // createRoom's bots option (quick play vs bots) and tournament matches.
+
+  removePlayer: defineAction({
+    description: "Host removes a player from a seat; mid-game in a friend room the seat is skipped (no bot), in a bot room a bot takes over.",
+    request: z.object({ clientKey, code: codeInput, seat: z.number().int().min(0).max(3) }),
+    response: z.object({ room: roomViewSchema }),
+    async handler(ctx, args) {
+      const me = identityKey(ctx, args.clientKey);
+      const { row, state } = await loadRoom(ctx, args.code);
+      requireHost(row, me);
+      const target = state.players[args.seat];
+      if (!target) throw new Error("এই সিটে কেউ নেই");
+      if (target.key === me) throw new Error("নিজেকে সরানো যাবে না");
+      if (state.phase === "playing") {
+        target.left = true;
+        emit(
+          state,
+          "leave",
+          humanOnlyRoom(state)
+            ? `${target.name}-কে সরিয়ে দেওয়া হলো`
+            : `${target.name}-এর সিট বট চালাবে`,
+          args.seat,
+          null,
+        );
+        settleLeftSeats(state);
+      } else {
+        splicePlayer(state, args.seat);
+        emit(state, "leave", `${target.name} সরিয়ে দেওয়া হলো`, args.seat, null);
+      }
+      await saveRoom(ctx, row, state);
+      return { room: await roomView(ctx, row, state, me) };
+    },
+  }),
+
+  startGame: defineAction({
+    description: "Host starts a round; needs 2 to 4 players.",
+    request: z.object({ clientKey, code: codeInput }),
+    response: z.object({ room: roomViewSchema }),
+    async handler(ctx, args) {
+      const me = identityKey(ctx, args.clientKey);
+      const { row, state } = await loadRoom(ctx, args.code);
+      requireHost(row, me);
+      if (state.tournament && state.tournamentRecorded)
+        throw new Error("টুর্নামেন্ট ম্যাচ শেষ — টুর্নামেন্ট পেজে ফিরে যাও");
+      if (state.phase === "playing") throw new Error("খেলা ইতিমধ্যে চলছে");
+      if (state.players.filter((p) => p.isBot || !p.left).length < 2)
+        throw new Error("কমপক্ষে ২ জন লাগবে — কোড দিয়ে বন্ধু ডাকো");
+      startRound(state);
+      await saveRoom(ctx, row, state);
+      return { room: await roomView(ctx, row, state, me) };
+    },
+  }),
+
+  playCard: defineAction({
+    description:
+      "Plays a card from the caller's hand, with a chosen color for wild cards. UNO only counts via the callUno button press — playing from 2 cards to 1 without it draws the penalty.",
+    request: z.object({
+      clientKey,
+      code: codeInput,
+      cardId: z.string().min(1).max(40),
+      chosenColor: z.enum(["R", "Y", "G", "B"]).nullable().default(null),
+      uno: z.boolean().default(false),
+    }),
+    response: z.object({ room: roomViewSchema }),
+    async handler(ctx, args) {
+      const me = identityKey(ctx, args.clientKey);
+      const { row, state } = await loadRoom(ctx, args.code);
+      if (state.phase !== "playing") throw new Error("খেলা চলছে না");
+      const seat = state.players.findIndex((p) => p.key === me);
+      if (seat < 0) throw new Error("তুমি এই রুমের খেলোয়াড় না");
+      const player = state.players[seat] as Player;
+      const card = player.hand.find((c) => c.id === args.cardId);
+      if (!card) throw new Error("এই কার্ড তোমার হাতে নেই");
+      if (seat !== state.turn) throw new Error("এখন তোমার চাল না — শুধু যার পালা সেই খেলবে");
+      if (!canPlay(state, card, player.hand)) {
+        if (state.pendingDraw > 0 && state.pendingKind === "D" && card.v === "W4")
+          throw new Error("Wild +4 দিয়ে +2 ঠেকানো যাবে না! শুধু +2 কার্ড দাও, না থাকলে কার্ড তোলো");
+        if (state.pendingDraw > 0 && state.pendingKind === "W4" && card.v === "D")
+          throw new Error("+2 দিয়ে Wild +4 ঠেকানো যাবে না! শুধু +4 কার্ড দাও, না থাকলে কার্ড তোলো");
+        throw new Error("এই কার্ড এখন খেলা যাবে না");
+      }
+      if (card.c === "W" && !args.chosenColor) throw new Error("রং বেছে নাও");
+      // args.uno is ignored on purpose: the only way to call UNO is
+      // pressing the UNO button (callUno arms unoArmed). No reminder is
+      // shown at 2 cards, so forgetting and playing is a real mistake
+      // that draws the penalty back to 3 cards.
+      applyPlay(state, seat, card, args.chosenColor, false);
+      await saveRoom(ctx, row, state);
+      return { room: await roomView(ctx, row, state, me) };
+    },
+  }),
+
+  drawCard: defineAction({
+    description: "Draws a card, or accepts a pending +2/+4 penalty.",
+    request: z.object({ clientKey, code: codeInput }),
+    response: z.object({ room: roomViewSchema }),
+    async handler(ctx, args) {
+      const me = identityKey(ctx, args.clientKey);
+      const { row, state } = await loadRoom(ctx, args.code);
+      const seat = requireTurn(state, me);
+      if (state.hasDrawn && state.pendingDraw === 0)
+        throw new Error("কার্ড তুলেছ — খেলো অথবা পাস দাও");
+      if (state.settings.forcePlay && state.pendingDraw === 0) {
+        const player = state.players[seat];
+        if (player && player.hand.some((c) => canPlay(state, c, player.hand)))
+          throw new Error("মিল কার্ড হাতে আছে — এই নিয়মে কার্ড ফেলতেই হবে, তোলা যাবে না");
+      }
+      applyDraw(state, seat);
+      await saveRoom(ctx, row, state);
+      return { room: await roomView(ctx, row, state, me) };
+    },
+  }),
+
+  passTurn: defineAction({
+    description: "Passes after drawing a card.",
+    request: z.object({ clientKey, code: codeInput }),
+    response: z.object({ room: roomViewSchema }),
+    async handler(ctx, args) {
+      const me = identityKey(ctx, args.clientKey);
+      const { row, state } = await loadRoom(ctx, args.code);
+      const seat = requireTurn(state, me);
+      if (!state.hasDrawn) throw new Error("আগে কার্ড তোলো");
+      if (state.settings.forcePlay) {
+        const player = state.players[seat];
+        const drawn = player?.hand.find((c) => c.id === state.drawnCardId);
+        if (player && drawn && canPlay(state, drawn, player.hand))
+          throw new Error("তোলা কার্ডটা মিলেছে — এই নিয়মে ফেলতেই হবে, পাস দেওয়া যাবে না");
+      }
+      applyPass(state, seat);
+      await saveRoom(ctx, row, state);
+      return { room: await roomView(ctx, row, state, me) };
+    },
+  }),
+
+  callUno: defineAction({
+    description:
+      "Presses the UNO button at exactly 2 cards; without it, playing down to 1 card draws a penalty back to 3 cards. The call is posted to the room chat as a server message.",
+    request: z.object({ clientKey, code: codeInput }),
+    response: z.object({ room: roomViewSchema }),
+    async handler(ctx, args) {
+      const me = identityKey(ctx, args.clientKey);
+      const { row, state } = await loadRoom(ctx, args.code);
+      const seat = state.players.findIndex((p) => p.key === me);
+      const player = seat >= 0 ? state.players[seat] : undefined;
+      if (!player) throw new Error("তুমি এই রুমের খেলোয়াড় না");
+      if (state.phase !== "playing") throw new Error("খেলা চলছে না");
+      if (player.hand.length !== 2)
+        throw new Error(`UNO বাটন শুধু ২ কার্ড বাকি থাকলে চাপা যায় — তোমার হাতে এখন ${player.hand.length} কার্ড`);
+      if (!player.unoArmed) {
+        player.unoArmed = true;
+        emit(state, "uno-call", `${player.name}: UNO! (২ কার্ড বাকি)`, seat, null);
+        await saveRoom(ctx, row, state);
+      }
+      return { room: await roomView(ctx, row, state, me) };
+    },
+  }),
+
+  advanceBot: defineAction({
+    description: "Advances one bot turn, or skips a departed seat in a friend room; guarded by event sequence so duplicate drivers are harmless.",
+    request: z.object({ clientKey, code: codeInput, eventSeq: z.number().int().min(0) }),
+    response: z.object({ room: roomViewSchema }),
+    async handler(ctx, args) {
+      const me = identityKey(ctx, args.clientKey);
+      const { row, state } = await loadRoom(ctx, args.code);
+      const current = state.players[state.turn];
+      if (
+        state.phase === "playing" &&
+        current &&
+        (botControlled(state, current) || current.left) &&
+        state.eventSeq === args.eventSeq
+      ) {
+        if (botControlled(state, current)) botMove(state);
+        else settleLeftSeats(state);
+        await saveRoom(ctx, row, state);
+      }
+      return { room: await roomView(ctx, row, state, me) };
+    },
+  }),
+
+  timeoutTurn: defineAction({
+    description: "Resolves an expired turn timer by drawing and passing for the idle player.",
+    request: z.object({ clientKey, code: codeInput, eventSeq: z.number().int().min(0) }),
+    response: z.object({ room: roomViewSchema }),
+    async handler(ctx, args) {
+      const me = identityKey(ctx, args.clientKey);
+      const { row, state } = await loadRoom(ctx, args.code);
+      if (
+        state.phase === "playing" &&
+        state.turnDeadline !== null &&
+        Date.now() > state.turnDeadline &&
+        state.eventSeq === args.eventSeq
+      ) {
+        applyTimeout(state);
+        await saveRoom(ctx, row, state);
+      }
+      return { room: await roomView(ctx, row, state, me) };
+    },
+  }),
+
+  sendChat: defineAction({
+    description: "Sends a chat message to the room.",
+    request: z.object({ clientKey, code: codeInput, text: z.string().trim().min(1).max(300) }),
+    response: z.object({ room: roomViewSchema }),
+    async handler(ctx, args) {
+      const me = identityKey(ctx, args.clientKey);
+      const { row, state } = await loadRoom(ctx, args.code);
+      const sender =
+        state.players.find((p) => p.key === me) ?? state.spectators.find((s) => s.key === me);
+      if (!sender) throw new Error("আগে রুমে যোগ দাও");
+      const db = ctx.db<typeof schema>();
+      await db.insert(schema.messages).values({
+        roomId: row.id,
+        senderKey: me,
+        name: sender.name,
+        avatar: sender.avatar,
+        avatarKey: sender.avatarKey ?? null,
+        text: args.text,
+        kind: "chat",
+      });
+      ctx.invalidateQueries();
+      return { room: await roomView(ctx, row, state, me) };
+    },
+  }),
+
+  sendReaction: defineAction({
+    description: "Sends a floating emoji reaction to the room.",
+    request: z.object({ clientKey, code: codeInput, emoji: z.enum(REACTIONS as [string, ...string[]]) }),
+    response: z.object({ room: roomViewSchema }),
+    async handler(ctx, args) {
+      const me = identityKey(ctx, args.clientKey);
+      const { row, state } = await loadRoom(ctx, args.code);
+      const sender =
+        state.players.find((p) => p.key === me) ?? state.spectators.find((s) => s.key === me);
+      if (!sender) throw new Error("আগে রুমে যোগ দাও");
+      const db = ctx.db<typeof schema>();
+      await db.insert(schema.messages).values({
+        roomId: row.id,
+        senderKey: me,
+        name: sender.name,
+        avatar: sender.avatar,
+        avatarKey: sender.avatarKey ?? null,
+        text: args.emoji,
+        kind: "reaction",
+      });
+      ctx.invalidateQueries();
+      return { room: await roomView(ctx, row, state, me) };
+    },
+  }),
+
+  uploadAvatar: defineAction({
+    description:
+      "Uploads the player's real photo as their avatar (stored in blobs); with a room code it updates the player in that room immediately and posts a server message.",
+    request: z.object({
+      clientKey,
+      code: codeInput.optional(),
+      dataBase64: z.string().min(100).max(2_000_000),
+      mimeType: z.enum(["image/jpeg", "image/png", "image/webp"]),
+    }),
+    response: z.object({
+      avatarKey: z.string(),
+      avatarUrl: z.string(),
+      room: roomViewSchema.nullable(),
+    }),
+    async handler(ctx, args) {
+      const me = identityKey(ctx, args.clientKey);
+      let bytes: Uint8Array;
+      try {
+        const binary = atob(args.dataBase64);
+        bytes = Uint8Array.from(binary, (ch) => ch.charCodeAt(0));
+      } catch {
+        throw new Error("ছবিটা পড়া গেল না — অন্য ছবি দিয়ে চেষ্টা করো");
+      }
+      if (bytes.length < 100 || bytes.length > 1_500_000)
+        throw new Error("ছবিটা বেশি বড় — ছোট ছবি দাও");
+      // The claimed mime type must match the actual file signature.
+      const isJpeg = bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff;
+      const isPng =
+        bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47;
+      const isWebp =
+        bytes[0] === 0x52 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x46 &&
+        bytes[8] === 0x57 && bytes[9] === 0x45 && bytes[10] === 0x42 && bytes[11] === 0x50;
+      const signatureOk =
+        args.mimeType === "image/jpeg" ? isJpeg : args.mimeType === "image/png" ? isPng : isWebp;
+      if (!signatureOk) throw new Error("এটা আসল ছবি মনে হচ্ছে না — অন্য ছবি দাও");
+      const ext = args.mimeType === "image/png" ? "png" : args.mimeType === "image/webp" ? "webp" : "jpg";
+      const key = `avatars/${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}.${ext}`;
+      await ctx.blobs.put(key, bytes, { contentType: args.mimeType });
+      const avatarUrl = await ctx.blobs.getUrl(key);
+      let room: RoomView | null = null;
+      if (args.code) {
+        const loaded = await loadRoom(ctx, args.code);
+        const seat = loaded.state.players.findIndex((p) => p.key === me);
+        const player = seat >= 0 ? loaded.state.players[seat] : undefined;
+        const spec = loaded.state.spectators.find((s) => s.key === me);
+        if (player) {
+          player.avatarKey = key;
+          emit(loaded.state, "avatar", `${player.name} নিজের ছবি অ্যাভাটার বানাল!`, seat, null);
+          await saveRoom(ctx, loaded.row, loaded.state);
+        } else if (spec) {
+          spec.avatarKey = key;
+          await saveRoom(ctx, loaded.row, loaded.state);
+        }
+        room = await roomView(ctx, loaded.row, loaded.state, me);
+      }
+      ctx.invalidateQueries();
+      return { avatarKey: key, avatarUrl, room };
+    },
+  }),
+
+  clearAvatar: defineAction({
+    description: "Removes the player's uploaded photo avatar, falling back to the emoji avatar.",
+    request: z.object({ clientKey, code: codeInput.optional() }),
+    response: z.object({ room: roomViewSchema.nullable() }),
+    async handler(ctx, args) {
+      const me = identityKey(ctx, args.clientKey);
+      let room: RoomView | null = null;
+      if (args.code) {
+        const loaded = await loadRoom(ctx, args.code);
+        const player = loaded.state.players.find((p) => p.key === me);
+        const spec = loaded.state.spectators.find((s) => s.key === me);
+        if (player) player.avatarKey = null;
+        if (spec) spec.avatarKey = null;
+        if (player || spec) await saveRoom(ctx, loaded.row, loaded.state);
+        room = await roomView(ctx, loaded.row, loaded.state, me);
+      }
+      ctx.invalidateQueries();
+      return { room };
+    },
+  }),
+
+  leaveRoom: defineAction({
+    description: "Leaves the room; mid-game in a friend room the seat is skipped (no bot), in a bot room a bot takes over, and host transfers if needed.",
+    request: z.object({ clientKey, code: codeInput }),
+    response: z.object({ ok: z.literal(true) }),
+    async handler(ctx, args): Promise<{ ok: true }> {
+      const me = identityKey(ctx, args.clientKey);
+      const { row, state } = await loadRoom(ctx, args.code);
+      const db = ctx.db<typeof schema>();
+      state.spectators = state.spectators.filter((s) => s.key !== me);
+      const seat = state.players.findIndex((p) => p.key === me);
+      if (seat >= 0) {
+        const player = state.players[seat] as Player;
+        if (state.phase === "playing") {
+          player.left = true;
+          emit(
+            state,
+            "leave",
+            humanOnlyRoom(state)
+              ? `${player.name} চলে গেল`
+              : `${player.name} চলে গেল — বট চালাবে`,
+            seat,
+            null,
+          );
+          settleLeftSeats(state);
+        } else {
+          splicePlayer(state, seat);
+          emit(state, "leave", `${player.name} চলে গেল`, seat, null);
+        }
+      }
+      const humans = state.players.filter((p) => !p.isBot && !p.left);
+      if (humans.length === 0) {
+        // Conditional delete: if someone joined in the same instant, the
+        // stored state changed and the room must survive for them.
+        const deleted = await db
+          .delete(schema.rooms)
+          .where(and(eq(schema.rooms.id, row.id), eq(schema.rooms.state, row.state)))
+          .returning({ id: schema.rooms.id });
+        if (deleted.length === 0) throw new Error(CONFLICT_MSG);
+        await db.delete(schema.messages).where(eq(schema.messages.roomId, row.id));
+        await db
+          .delete(schema.voiceSignals)
+          .where(eq(schema.voiceSignals.roomCode, row.code));
+        ctx.invalidateQueries();
+        return { ok: true };
+      }
+      if (row.hostKey === me) {
+        const nextHost = humans[0] as Player;
+        await db
+          .update(schema.rooms)
+          .set({ hostKey: nextHost.key })
+          .where(eq(schema.rooms.id, row.id));
+        row.hostKey = nextHost.key;
+      }
+      await saveRoom(ctx, row, state);
+      return { ok: true };
+    },
+  }),
+  // ---------------------------------------------------------- tournament
+  createTournament: defineAction({
+    description: "Creates a 2, 3 or 4 player single-elimination UNO tournament; the caller is the first entrant.",
+    request: z.object({
+      clientKey,
+      name: nameInput,
+      avatar: avatarInput,
+      avatarKey: avatarKeyInput,
+      title: z.string().trim().min(1).max(40).default("UNO টুর্নামেন্ট"),
+      size: z.union([z.literal(2), z.literal(3), z.literal(4)]).default(4),
+    }),
+    response: z.object({ code: z.string(), tournament: tournamentViewSchema }),
+    async handler(ctx, args) {
+      const me = identityKey(ctx, args.clientKey);
+      const db = ctx.db<typeof schema>();
+      const t: TournamentState = {
+        name: args.title,
+        size: args.size,
+        phase: "open",
+        entrants: [
+          {
+            key: me,
+            name: args.name,
+            avatar: args.avatar,
+            avatarKey: await validAvatarKey(ctx, args.avatarKey),
+            isBot: false,
+          },
+        ],
+        matches: [],
+        champion: null,
+        lastBotAdvance: 0,
+      };
+      let row: TournamentRow | undefined;
+      for (let attempt = 0; attempt < 8 && !row; attempt++) {
+        const inserted = await db
+          .insert(schema.tournaments)
+          .values({
+            code: makeCode(),
+            hostKey: me,
+            phase: t.phase,
+            state: JSON.stringify(t),
+          })
+          .onConflictDoNothing()
+          .returning();
+        row = inserted[0];
+      }
+      if (!row) throw new Error("টুর্নামেন্ট তৈরি করা গেল না, আবার চেষ্টা করো");
+      ctx.invalidateQueries();
+      return { code: row.code, tournament: await tournamentView(ctx, row, t, me) };
+    },
+  }),
+
+  getTournament: defineAction({
+    description: "Returns the tournament bracket and entrants; also advances bot-vs-bot matches a few moves.",
+    request: z.object({ clientKey, code: codeInput }),
+    response: z.object({ tournament: tournamentViewSchema.nullable() }),
+    async handler(ctx, args) {
+      const me = identityKey(ctx, args.clientKey);
+      try {
+        const { row, t } = await loadTournament(ctx, args.code);
+        try {
+          await advanceTournamentBots(ctx, row, t);
+        } catch {
+          /* bracket still readable; next poll retries the advance */
+        }
+        return { tournament: await tournamentView(ctx, row, t, me) };
+      } catch {
+        return { tournament: null };
+      }
+    },
+  }),
+
+  joinTournament: defineAction({
+    description: "Joins an open tournament as an entrant if a seat is free.",
+    request: z.object({
+      clientKey,
+      code: codeInput,
+      name: nameInput,
+      avatar: avatarInput,
+      avatarKey: avatarKeyInput,
+    }),
+    response: z.object({ code: z.string(), tournament: tournamentViewSchema }),
+    async handler(ctx, args) {
+      const me = identityKey(ctx, args.clientKey);
+      const { row, t } = await loadTournament(ctx, args.code);
+      const existing = t.entrants.find((e) => e.key === me);
+      if (existing) {
+        existing.name = args.name;
+        existing.avatar = args.avatar;
+        existing.avatarKey = await validAvatarKey(ctx, args.avatarKey);
+      } else {
+        if (t.phase !== "open") throw new Error("টুর্নামেন্ট ইতিমধ্যে শুরু হয়ে গেছে");
+        if (t.entrants.length >= t.size) throw new Error("টুর্নামেন্ট ভরে গেছে");
+        t.entrants.push({
+          key: me,
+          name: args.name,
+          avatar: args.avatar,
+          avatarKey: await validAvatarKey(ctx, args.avatarKey),
+          isBot: false,
+        });
+      }
+      await saveTournament(ctx, row, t);
+      return { code: row.code, tournament: await tournamentView(ctx, row, t, me) };
+    },
+  }),
+
+  addTournamentBot: defineAction({
+    description: "Host adds a bot entrant to fill an open tournament seat.",
+    request: z.object({ clientKey, code: codeInput }),
+    response: z.object({ tournament: tournamentViewSchema }),
+    async handler(ctx, args) {
+      const me = identityKey(ctx, args.clientKey);
+      const { row, t } = await loadTournament(ctx, args.code);
+      if (row.hostKey !== me) throw new Error("শুধু হোস্ট বট যোগ করতে পারবে");
+      if (t.phase !== "open") throw new Error("টুর্নামেন্ট ইতিমধ্যে শুরু হয়ে গেছে");
+      if (t.entrants.length >= t.size) throw new Error("সব সিট ভরে গেছে");
+      const used = new Set(t.entrants.map((e) => e.name));
+      const idx = BOT_NAMES.findIndex((n) => !used.has(n));
+      const i = idx >= 0 ? idx : t.entrants.length;
+      t.entrants.push({
+        key: `bot:${Math.random().toString(36).slice(2, 10)}`,
+        name: BOT_NAMES[i % BOT_NAMES.length] as string,
+        avatar: BOT_AVATARS[i % BOT_AVATARS.length] as string,
+        avatarKey: null,
+        isBot: true,
+      });
+      await saveTournament(ctx, row, t);
+      return { tournament: await tournamentView(ctx, row, t, me) };
+    },
+  }),
+
+  startTournament: defineAction({
+    description: "Host starts a full tournament: entrants are shuffled into the bracket.",
+    request: z.object({ clientKey, code: codeInput }),
+    response: z.object({ tournament: tournamentViewSchema }),
+    async handler(ctx, args) {
+      const me = identityKey(ctx, args.clientKey);
+      const { row, t } = await loadTournament(ctx, args.code);
+      if (row.hostKey !== me) throw new Error("শুধু হোস্ট টুর্নামেন্ট শুরু করতে পারবে");
+      if (t.phase !== "open") throw new Error("টুর্নামেন্ট ইতিমধ্যে শুরু হয়ে গেছে");
+      if (t.entrants.length < t.size)
+        throw new Error(`আগে সব সিট ভরো (${t.entrants.length}/${t.size}) — বট যোগ করতে পারো`);
+      t.entrants = shuffle(t.entrants);
+      t.matches = buildMatches(t.size, t.entrants);
+      t.phase = "playing";
+      await saveTournament(ctx, row, t);
+      try {
+        await advanceTournamentBots(ctx, row, t);
+      } catch {
+        /* started; the bracket poll drives bot matches from here */
+      }
+      return { tournament: await tournamentView(ctx, row, t, me) };
+    },
+  }),
+
+  playTournamentMatch: defineAction({
+    description: "Opens the caller's tournament match room (creating it if needed) and returns the room to enter.",
+    request: z.object({ clientKey, code: codeInput, matchId: z.string().min(1).max(20) }),
+    response: z.object({ code: z.string(), room: roomViewSchema }),
+    async handler(ctx, args) {
+      const me = identityKey(ctx, args.clientKey);
+      const { row: tRow, t } = await loadTournament(ctx, args.code);
+      const match = t.matches.find((m) => m.id === args.matchId);
+      if (!match) throw new Error("ম্যাচ পাওয়া যায়নি");
+      if (match.status === "done") throw new Error("এই ম্যাচ শেষ হয়ে গেছে");
+      if (match.a === null || match.b === null) throw new Error("প্রতিপক্ষ এখনো ঠিক হয়নি");
+      const myEntrant = t.entrants.findIndex((e) => e.key === me);
+      if (myEntrant !== match.a && myEntrant !== match.b && tRow.hostKey !== me)
+        throw new Error("এটা তোমার ম্যাচ না");
+      // A non-participant host may watch a match that already started, but
+      // opening it must not create the room — that would start the turn
+      // timer before either player is at the table.
+      if (myEntrant !== match.a && myEntrant !== match.b && !match.roomCode)
+        throw new Error("ম্যাচ এখনো শুরু হয়নি — খেলোয়াড়রা ঢুকলেই শুরু হবে");
+      const { row, state } = await ensureMatchRoom(ctx, tRow, t, match);
+      return { code: row.code, room: await roomView(ctx, row, state, me) };
+    },
+  }),
+
+  leaveTournament: defineAction({
+    description: "Leaves an open tournament; the host leaving deletes it.",
+    request: z.object({ clientKey, code: codeInput }),
+    response: z.object({ ok: z.literal(true) }),
+    async handler(ctx, args): Promise<{ ok: true }> {
+      const me = identityKey(ctx, args.clientKey);
+      const { row, t } = await loadTournament(ctx, args.code);
+      const db = ctx.db<typeof schema>();
+      if (row.hostKey === me && t.phase === "open") {
+        await db.delete(schema.tournaments).where(eq(schema.tournaments.id, row.id));
+        ctx.invalidateQueries();
+        return { ok: true };
+      }
+      if (t.phase !== "open") throw new Error("টুর্নামেন্ট চলছে — এখন ছাড়া যাবে না");
+      t.entrants = t.entrants.filter((e) => e.key !== me);
+      await saveTournament(ctx, row, t);
+      return { ok: true };
+    },
+  }),
+
+  // ---------------------------------------------------------- voice chat
+  // Realtime WebRTC voice: the server only relays signaling (offer/answer/
+  // ICE) and presence heartbeats between seats; audio flows peer-to-peer.
+  voiceSignal: defineAction({
+    description: "Relays one WebRTC voice signaling message (offer, answer, ICE, presence, leave) to another seat.",
+    request: z.object({
+      clientKey,
+      code: codeInput,
+      toSeat: z.number().int().min(-1).max(7),
+      kind: z.enum(["offer", "answer", "ice", "presence", "leave", "bye"]),
+      payload: z.string().max(30000).default(""),
+    }),
+    response: z.object({ ok: z.literal(true), id: z.number() }),
+    async handler(ctx, args): Promise<{ ok: true; id: number }> {
+      const me = identityKey(ctx, args.clientKey);
+      const { row, state } = await loadRoom(ctx, args.code);
+      const seat = state.players.findIndex((p) => p.key === me);
+      if (seat < 0) throw new Error("শুধু খেলোয়াড়রাই ভয়েস চ্যাটে যোগ দিতে পারবে");
+      if (args.toSeat !== -1 && !state.players[args.toSeat])
+        throw new Error("ওই সিটে কেউ নেই");
+      const db = ctx.db<typeof schema>();
+      const inserted = await db
+        .insert(schema.voiceSignals)
+        .values({
+          roomCode: row.code,
+          fromSeat: seat,
+          toSeat: args.toSeat,
+          kind: args.kind,
+          payload: args.payload,
+        })
+        .returning();
+      // Prune stale signals for this room.
+      await db
+        .delete(schema.voiceSignals)
+        .where(
+          and(
+            eq(schema.voiceSignals.roomCode, row.code),
+            lt(schema.voiceSignals.createdAt, new Date(Date.now() - 5 * 60 * 1000)),
+          ),
+        );
+      return { ok: true, id: inserted[0]?.id ?? 0 };
+    },
+  }),
+
+  voiceSignals: defineAction({
+    description: "Polls new voice signaling messages addressed to the caller plus presence updates.",
+    request: z.object({
+      clientKey,
+      code: codeInput,
+      sinceId: z.number().int().min(0).default(0),
+    }),
+    response: z.object({
+      mySeat: z.number(),
+      // Last signal id scanned (including other seats' traffic), so the
+      // poller can advance past rows filtered out for it instead of
+      // re-scanning the same window forever and missing newer signals.
+      nextSince: z.number(),
+      signals: z.array(
+        z.object({
+          id: z.number(),
+          fromSeat: z.number(),
+          toSeat: z.number(),
+          kind: z.string(),
+          payload: z.string(),
+        }),
+      ),
+    }),
+    async handler(ctx, args) {
+      const me = identityKey(ctx, args.clientKey);
+      const { row, state } = await loadRoom(ctx, args.code);
+      const seat = state.players.findIndex((p) => p.key === me);
+      const db = ctx.db<typeof schema>();
+      const rows = await db
+        .select()
+        .from(schema.voiceSignals)
+        .where(
+          and(
+            eq(schema.voiceSignals.roomCode, row.code),
+            gt(schema.voiceSignals.id, args.sinceId),
+          ),
+        )
+        .orderBy(schema.voiceSignals.id)
+        .limit(120);
+      return {
+        mySeat: seat,
+        nextSince: rows.length > 0 ? (rows[rows.length - 1]?.id ?? args.sinceId) : args.sinceId,
+        signals: rows
+          .filter(
+            (r) =>
+              r.fromSeat !== seat &&
+              (r.toSeat === seat || r.kind === "presence" || r.kind === "leave"),
+          )
+          .map((r) => ({
+            id: r.id,
+            fromSeat: r.fromSeat,
+            toSeat: r.toSeat,
+            kind: r.kind,
+            payload: r.payload,
+          })),
+      };
+    },
+  }),
+} satisfies ActionsModule;

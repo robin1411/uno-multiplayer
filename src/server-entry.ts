@@ -1,0 +1,285 @@
+// UNO Multiplayer — standalone server for Render (or any Node 22.5+ host).
+//
+// Serves the prebuilt game client from ./public and implements the same
+// action protocol the client speaks: POST /actions {action, args} ->
+// {data}. Game logic is the exact engine from the Muse Space
+// (src/actions.ts); this file only supplies storage: SQLite via
+// node:sqlite + drizzle's sqlite-proxy driver, avatar photos as files.
+//
+// Render free tier note: the disk is ephemeral and the service sleeps
+// when idle, so rooms/stats reset on restart or redeploy. Games in
+// progress are unaffected while the service stays awake.
+
+import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { dirname, extname, join, normalize } from "node:path";
+import { fileURLToPath } from "node:url";
+import { DatabaseSync } from "node:sqlite";
+import { drizzle } from "drizzle-orm/sqlite-proxy";
+import { Actions } from "./actions";
+
+const ROOT = dirname(fileURLToPath(import.meta.url));
+const PUBLIC_DIR = join(ROOT, "public");
+const DATA_DIR = process.env.DATA_DIR ?? join(ROOT, "data");
+const BLOB_DIR = join(DATA_DIR, "blobs");
+mkdirSync(BLOB_DIR, { recursive: true });
+
+// ---------------------------------------------------------------- storage
+
+const sqlite = new DatabaseSync(join(DATA_DIR, "uno.db"));
+sqlite.exec(`
+  CREATE TABLE IF NOT EXISTS rooms (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    code TEXT NOT NULL UNIQUE,
+    host_key TEXT NOT NULL,
+    phase TEXT NOT NULL,
+    is_public INTEGER NOT NULL DEFAULT 0,
+    state TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS messages (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    room_id INTEGER NOT NULL,
+    sender_key TEXT NOT NULL,
+    name TEXT NOT NULL,
+    avatar TEXT NOT NULL,
+    avatar_key TEXT,
+    text TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    created_at INTEGER NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS player_stats (
+    identity_key TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    avatar TEXT NOT NULL,
+    avatar_key TEXT,
+    wins INTEGER NOT NULL DEFAULT 0,
+    games INTEGER NOT NULL DEFAULT 0,
+    points INTEGER NOT NULL DEFAULT 0,
+    updated_at INTEGER NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS tournaments (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    code TEXT NOT NULL UNIQUE,
+    host_key TEXT NOT NULL,
+    phase TEXT NOT NULL,
+    state TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS voice_signals (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    room_code TEXT NOT NULL,
+    from_seat INTEGER NOT NULL,
+    to_seat INTEGER NOT NULL,
+    kind TEXT NOT NULL,
+    payload TEXT NOT NULL,
+    created_at INTEGER NOT NULL
+  );
+`);
+
+function normalizeParam(value: unknown): string | number | bigint | Uint8Array | null {
+  if (value === undefined || value === null) return null;
+  if (typeof value === "boolean") return value ? 1 : 0;
+  if (value instanceof Date) return value.getTime();
+  if (
+    typeof value === "string" ||
+    typeof value === "number" ||
+    typeof value === "bigint" ||
+    value instanceof Uint8Array
+  )
+    return value;
+  return String(value);
+}
+
+const db = drizzle(async (sql, params, method) => {
+  const stmt = sqlite.prepare(sql);
+  const bound = params.map(normalizeParam);
+  if (method === "run") {
+    stmt.run(...bound);
+    return { rows: [] };
+  }
+  stmt.setReturnArrays(true);
+  const rows = stmt.all(...bound) as unknown[][];
+  if (method === "get") return { rows: rows[0] ?? [] };
+  return { rows };
+});
+
+const BLOB_KEY_RE = /^avatars\/[A-Za-z0-9._-]{8,100}$/;
+function blobPath(key: string): string | null {
+  if (!BLOB_KEY_RE.test(key)) return null;
+  return join(BLOB_DIR, key);
+}
+
+const ctx = {
+  db: () => db,
+  blobs: {
+    async put(key: string, bytes: Uint8Array) {
+      const path = blobPath(key);
+      if (!path) throw new Error("invalid blob key");
+      mkdirSync(dirname(path), { recursive: true });
+      writeFileSync(path, bytes);
+    },
+    async head(key: string) {
+      const path = blobPath(key);
+      if (!path || !existsSync(path)) return null;
+      return { size: statSync(path).size };
+    },
+    async getUrl(key: string) {
+      return `/blobs/${key}`;
+    },
+  },
+  // No Muse viewer on Render: identity falls back to the browser's
+  // stored client key, exactly like a guest on a share link.
+  viewer: null,
+  // Clients poll for room/tournament state, so push invalidation is a no-op.
+  invalidateQueries: () => {},
+};
+
+// ---------------------------------------------------------------- http
+
+const MIME: Record<string, string> = {
+  ".html": "text/html; charset=utf-8",
+  ".js": "text/javascript; charset=utf-8",
+  ".css": "text/css; charset=utf-8",
+  ".json": "application/json",
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".webp": "image/webp",
+  ".svg": "image/svg+xml",
+  ".ico": "image/x-icon",
+};
+
+function sendJson(res: ServerResponse, status: number, body: unknown) {
+  const text = JSON.stringify(body);
+  res.writeHead(status, {
+    "content-type": "application/json; charset=utf-8",
+    "x-content-type-options": "nosniff",
+    "cache-control": "no-store",
+  });
+  res.end(text);
+}
+
+function readBody(req: IncomingMessage, limit: number): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const chunks: Buffer[] = [];
+    let size = 0;
+    req.on("data", (chunk: Buffer) => {
+      size += chunk.length;
+      if (size > limit) {
+        reject(new Error("body too large"));
+        req.destroy();
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on("end", () => resolve(Buffer.concat(chunks).toString("utf8")));
+    req.on("error", reject);
+  });
+}
+
+async function handleAction(req: IncomingMessage, res: ServerResponse) {
+  let payload: { action?: unknown; args?: unknown };
+  try {
+    payload = JSON.parse(await readBody(req, 3_000_000)) as typeof payload;
+  } catch {
+    sendJson(res, 400, { error: "তথ্য ঠিকমতো আসেনি — আবার চেষ্টা করো" });
+    return;
+  }
+  const name = typeof payload.action === "string" ? payload.action : "";
+  const def = (Actions as Record<string, {
+    request: { parse: (v: unknown) => unknown };
+    response: { parse: (v: unknown) => unknown };
+    handler: (ctx: unknown, args: unknown) => Promise<unknown>;
+  }>)[name];
+  if (!def) {
+    sendJson(res, 404, { error: "এই কাজটা পাওয়া যায়নি" });
+    return;
+  }
+  let args: unknown;
+  try {
+    args = def.request.parse(payload.args ?? {});
+  } catch {
+    sendJson(res, 400, { error: "তথ্য ঠিকমতো আসেনি — আবার চেষ্টা করো" });
+    return;
+  }
+  try {
+    const result = await def.handler(ctx, args);
+    sendJson(res, 200, { data: def.response.parse(result) });
+  } catch (e) {
+    const message = e instanceof Error ? e.message : "";
+    // The engine's own one-line Bengali errors go to the player as-is;
+    // anything else (crash, DB) becomes a plain retry message.
+    if (message && message.length <= 300 && !message.includes("\n")) {
+      sendJson(res, 400, { error: message });
+    } else {
+      console.error(`action ${name} failed:`, e);
+      sendJson(res, 500, { error: "সার্ভারে সমস্যা হলো — আবার চেষ্টা করো" });
+    }
+  }
+}
+
+function serveFile(res: ServerResponse, path: string, cache: string, extra: Record<string, string> = {}) {
+  const body = readFileSync(path);
+  res.writeHead(200, {
+    "content-type": MIME[extname(path).toLowerCase()] ?? "application/octet-stream",
+    "x-content-type-options": "nosniff",
+    "cache-control": cache,
+    ...extra,
+  });
+  res.end(body);
+}
+
+const server = createServer((req, res) => {
+  const url = new URL(req.url ?? "/", "http://localhost");
+  const path = decodeURIComponent(url.pathname);
+
+  if (path === "/healthz") {
+    res.writeHead(200, { "content-type": "text/plain" });
+    res.end("ok");
+    return;
+  }
+  if (path === "/actions" && req.method === "POST") {
+    void handleAction(req, res);
+    return;
+  }
+  // The Muse viewer endpoint does not exist here; 404 tells the client
+  // library to stop polling it.
+  if (path === "/_viewer" || path.startsWith("/_viewer/")) {
+    sendJson(res, 404, { error: { code: "viewer_unavailable" } });
+    return;
+  }
+  if (path.startsWith("/blobs/")) {
+    const file = blobPath(path.slice("/blobs/".length));
+    if (file && existsSync(file)) {
+      serveFile(res, file, "public, max-age=31536000, immutable", {
+        "content-security-policy": "sandbox",
+      });
+    } else {
+      sendJson(res, 404, { error: "ছবিটা পাওয়া যায়নি" });
+    }
+    return;
+  }
+  if (req.method === "GET" || req.method === "HEAD") {
+    const relative = normalize(path).replace(/^(\.\.[/\\])+/, "");
+    const file = join(PUBLIC_DIR, relative);
+    if (file.startsWith(PUBLIC_DIR) && existsSync(file) && statSync(file).isFile()) {
+      const cache = relative.startsWith("/assets/")
+        ? "public, max-age=31536000, immutable"
+        : "no-cache";
+      serveFile(res, file, cache);
+      return;
+    }
+    // SPA fallback.
+    serveFile(res, join(PUBLIC_DIR, "index.html"), "no-cache");
+    return;
+  }
+  sendJson(res, 405, { error: "method not allowed" });
+});
+
+const port = Number(process.env.PORT ?? 10000);
+server.listen(port, "0.0.0.0", () => {
+  console.log(`UNO Multiplayer listening on port ${port}`);
+});

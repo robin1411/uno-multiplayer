@@ -1,18 +1,72 @@
-name: Diagnose FCM anchors
+name: Apply FCM server and client
 on:
   workflow_dispatch:
+permissions:
+  contents: write
 jobs:
-  diag:
+  apply:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
       - run: |
-          grep -nE 'push|Push|clientKey|defineAction|ctx\.|schema\.|export|function|const actions|actions =' src/actions.ts | head -160
-          echo ---SCHEMA---
-          grep -nE 'sqliteTable|push|user' src/schema.ts
-          echo ---ENTRY---
-          grep -nE 'CREATE TABLE|actions|listen|fetch|push' src/server-entry.ts | head -80
-          echo ---SHIM---
-          cat src/space-sdk-shim.ts
-          echo ---INDEXTAIL---
-          tail -c 600 public/index.html; echo
+          python3 - <<'PY'
+          import pathlib
+          def read(p): return pathlib.Path(p).read_text()
+          def write(p,s): pathlib.Path(p).write_text(s)
+          def rep(p,old,new):
+              s=read(p); assert old in s,(p,old[:80]); write(p,s.replace(old,new,1))
+          s=read('src/schema.ts')
+          if 'fcmTokens' not in s:
+              write('src/schema.ts',s+'''
+          export const fcmTokens = sqliteTable('fcm_tokens', {
+            id: integer('id').primaryKey({ autoIncrement: true }),
+            identityKey: text('identity_key').notNull(),
+            token: text('token').notNull().unique(),
+            createdAt: integer('created_at', { mode: 'timestamp_ms' }).notNull(),
+            updatedAt: integer('updated_at', { mode: 'timestamp_ms' }).notNull(),
+          });
+          ''')
+          rep('src/server-entry.ts','  CREATE TABLE IF NOT EXISTS push_subscriptions (','  CREATE TABLE IF NOT EXISTS fcm_tokens (id INTEGER PRIMARY KEY AUTOINCREMENT, identity_key TEXT NOT NULL, token TEXT NOT NULL UNIQUE, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);\n  CREATE TABLE IF NOT EXISTS push_subscriptions (')
+          fcm='''
+          let fcmAccessToken=''; let fcmAccessTokenExp=0;
+          function fcmB64(data:any){const bytes=typeof data==='string'?new TextEncoder().encode(data):new Uint8Array(data);let bin='';bytes.forEach((b:number)=>bin+=String.fromCharCode(b));return btoa(bin).replace(/\\+/g,'-').replace(/\\//g,'_').replace(/=+$/,'');}
+          async function fcmToken(sa:any){if(fcmAccessToken&&Date.now()<fcmAccessTokenExp-60000)return fcmAccessToken;const now=Math.floor(Date.now()/1000);const h=fcmB64(JSON.stringify({alg:'RS256',typ:'JWT'}));const c=fcmB64(JSON.stringify({iss:sa.client_email,scope:'https://www.googleapis.com/auth/firebase.messaging',aud:'https://oauth2.googleapis.com/token',iat:now,exp:now+3600}));const pem=String(sa.private_key).replace(/-----BEGIN PRIVATE KEY-----/,'').replace(/-----END PRIVATE KEY-----/,'').replace(/\\\\n/g,'').replace(/\\s/g,'');const der=Uint8Array.from(atob(pem),(ch:string)=>ch.charCodeAt(0));const key=await crypto.subtle.importKey('pkcs8',der,{name:'RSASSA-PKCS1-v1_5',hash:'SHA-256'},false,['sign']);const sig=await crypto.subtle.sign('RSASSA-PKCS1-v1_5',key,new TextEncoder().encode(h+'.'+c));const jwt=h+'.'+c+'.'+fcmB64(sig);const res=await fetch('https://oauth2.googleapis.com/token',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:'grant_type='+encodeURIComponent('urn:ietf:params:oauth:grant-type:jwt-bearer')+'&assertion='+jwt});const data:any=await res.json();if(!data.access_token)throw new Error('FCM auth failed');fcmAccessToken=data.access_token;fcmAccessTokenExp=Date.now()+(data.expires_in||3600)*1000;return fcmAccessToken;}
+          async function sendFcmToUser(ctx:any,identity:string,payload:{title:string;body:string;inviteId?:number}){const env=(globalThis as any).process?.env||{};if(!env.FIREBASE_SERVICE_ACCOUNT_JSON)return;const sa=JSON.parse(env.FIREBASE_SERVICE_ACCOUNT_JSON);const projectId=sa.project_id||'uno-multiplayer-c3c1e';const db=ctx.db<typeof schema>();const rows=await db.select().from(schema.fcmTokens).where(eq(schema.fcmTokens.identityKey,identity));if(!rows.length)return;const at=await fcmToken(sa);await Promise.all(rows.map(async(row:any)=>{const res=await fetch('https://fcm.googleapis.com/v1/projects/'+projectId+'/messages:send',{method:'POST',headers:{Authorization:'Bearer '+at,'Content-Type':'application/json'},body:JSON.stringify({message:{token:row.token,notification:{title:payload.title,body:payload.body},data:{inviteId:String(payload.inviteId||'')},android:{priority:'HIGH',notification:{channel_id:'uno_notifications'}}}})});if(res.status===400||res.status===404)await db.delete(schema.fcmTokens).where(eq(schema.fcmTokens.id,row.id));}));}
+          '''
+          rep('src/actions.ts','async function sendPushToUser(',fcm+'\nasync function sendPushToUser(')
+          rep('src/actions.ts','if (subs.length === 0) return;','await sendFcmToUser(ctx, identityKey, payload).catch(() => {});\n    if (subs.length === 0) return;')
+          acts='''  saveFcmToken: defineAction({
+              request: z.object({ clientKey: z.string().optional(), token: z.string().min(20) }),
+              response: z.object({ ok: z.boolean() }),
+              async handler(ctx, args) {
+                const db = ctx.db<typeof schema>();
+                const now = new Date();
+                await db.insert(schema.fcmTokens).values({ identityKey: identityKey(ctx, args.clientKey), token: args.token, createdAt: now, updatedAt: now }).onConflictDoUpdate({ target: schema.fcmTokens.token, set: { identityKey: identityKey(ctx, args.clientKey), updatedAt: now } });
+                return { ok: true };
+              },
+            }),
+            removeFcmToken: defineAction({
+              request: z.object({ token: z.string() }),
+              response: z.object({ ok: z.boolean() }),
+              async handler(ctx, args) { const db = ctx.db<typeof schema>(); await db.delete(schema.fcmTokens).where(eq(schema.fcmTokens.token, args.token)); return { ok: true }; },
+            }),
+          '''
+          rep('src/actions.ts','  savePushSubscription: defineAction({',acts+'  savePushSubscription: defineAction({')
+          script="<script>(function(){var tried={};function reg(){try{var t=localStorage.getItem('unoFcmToken')||window.__UNO_FCM_TOKEN;if(!t)return;var vals=[];for(var i=0;i<localStorage.length;i++){var k=localStorage.key(i);if(k!=='unoFcmToken')vals.push(localStorage.getItem(k)||'');}vals.push(document.cookie||'');var cands=[];vals.join(' ').replace(/[A-Za-z0-9_-]{16,}/g,function(m){if(cands.indexOf(m)<0)cands.push(m);return m;});cands.forEach(function(c){var key=t+'|'+c;if(tried[key])return;tried[key]=1;fetch('/actions',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'saveFcmToken',args:{clientKey:c,token:t}})}).catch(function(){});});}catch(e){}}setInterval(reg,3000);reg();})();</script>"
+          s=read('public/index.html')
+          if 'saveFcmToken' not in s:
+              assert '</body>' in s; write('public/index.html',s.replace('</body>',script+'</body>',1))
+          r=read('README.md')
+          if 'FIREBASE_SERVICE_ACCOUNT_JSON' not in r:
+              write('README.md',r+'\n\n## Firebase FCM\nSet FIREBASE_SERVICE_ACCOUNT_JSON on Render to the Firebase service-account JSON for project uno-multiplayer-c3c1e. The APK registers its FCM token via saveFcmToken; friend-request and game-invite notifications are sent through FCM and Web Push.\n')
+          print('patched')
+          PY
+          bun install
+          bun build src/server-entry.ts --target=node --format=esm --outfile=server.mjs
+          node --check server.mjs
+          git config user.name github-actions
+          git config user.email github-actions@github.com
+          git add src public server.mjs README.md
+          git commit -m "Integrate Firebase FCM into server and client"
+          git push

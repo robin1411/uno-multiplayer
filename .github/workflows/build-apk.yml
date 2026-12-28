@@ -75,7 +75,7 @@ jobs:
           android {
             namespace 'com.robin1411.unomultiplayer'
             compileSdk 34
-            defaultConfig { applicationId 'com.robin1411.unomultiplayer'; minSdk 24; targetSdk 34; versionCode 3; versionName '1.2' }
+            defaultConfig { applicationId 'com.robin1411.unomultiplayer'; minSdk 24; targetSdk 34; versionCode 4; versionName '1.2' }
           }
           EOF
           cat > android/app/src/main/AndroidManifest.xml <<'EOF'

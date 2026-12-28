@@ -1,4 +1,4 @@
-name: Unpack latest4
+name: Unpack latest
 on:
   workflow_dispatch:
 permissions:
@@ -12,7 +12,7 @@ jobs:
         run: |
           set -e
           mkdir -p /tmp/pkg
-          unzip -q uno-render-deploy-latest4.zip -d /tmp/pkg
+          unzip -q uno-render-deploy.zip -d /tmp/pkg
           SRC=/tmp/pkg
           count=$(find /tmp/pkg -mindepth 1 -maxdepth 1 | wc -l)
           if [ "$count" = "1" ] && [ -d "$(find /tmp/pkg -mindepth 1 -maxdepth 1)" ]; then SRC=$(find /tmp/pkg -mindepth 1 -maxdepth 1); fi
@@ -23,9 +23,9 @@ jobs:
           cp -a "$SRC"/. .
           rm -rf .github
           cp -a /tmp/keep-github .github
-          rm -f uno-render-deploy-latest4.zip
+          rm -f uno-render-deploy.zip
           git config user.name github-actions
           git config user.email github-actions@github.com
           git add -A
-          git commit -m "Replace repo root with latest4 UNO package"
+          git commit -m "Replace repo root with latest UNO package"
           git push

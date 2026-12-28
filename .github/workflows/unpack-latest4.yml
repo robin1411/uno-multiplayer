@@ -20,11 +20,13 @@ jobs:
           ls -la "$SRC"
           cp -a .github /tmp/keep-github
           if [ -d public/icons ]; then cp -a public/icons /tmp/keep-icons; fi
+          if [ -f android-fcm-patch.py ]; then cp -a android-fcm-patch.py /tmp/keep-fcm.py; fi
           find . -mindepth 1 -maxdepth 1 ! -name .git ! -name .github -exec rm -rf {} +
           cp -a "$SRC"/. .
           rm -rf .github
           cp -a /tmp/keep-github .github
-          if [ -d /tmp/keep-icons ]; then mkdir -p public; rm -rf public/icons; cp -a /tmp/keep-icons public/icons; fi
+          if [ -d /tmp/keep-icons ]; then mkdir -p public render-deploy/public; rm -rf public/icons render-deploy/public/icons; cp -a /tmp/keep-icons public/icons; cp -a /tmp/keep-icons render-deploy/public/icons; fi
+          if [ -f /tmp/keep-fcm.py ]; then cp -a /tmp/keep-fcm.py android-fcm-patch.py; fi
           rm -f uno-render-deploy.zip
           git config user.name github-actions
           git config user.email github-actions@github.com

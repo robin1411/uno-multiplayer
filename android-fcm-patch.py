@@ -31,3 +31,4 @@ public class UnoMessagingService extends FirebaseMessagingService {
 }
 ''')
 print('FCM Android patch applied')
+pathlib.Path('android/gradle.properties').write_text('android.useAndroidX=true\n')

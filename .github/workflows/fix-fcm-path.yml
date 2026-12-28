@@ -1,4 +1,4 @@
-name: Fix Android FCM anchor
+name: FCM secret file fallback
 on:
   workflow_dispatch:
 permissions:
@@ -8,11 +8,21 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
       - run: |
-          sed -i "s/'public void onRequestPermissionsResult/'@Override public void onRequestPermissionsResult/g" android-fcm-patch.py
-          grep -n onRequestPermissionsResult android-fcm-patch.py
+          python3 - <<'PY'
+          import pathlib
+          p=pathlib.Path('src/actions.ts'); s=p.read_text()
+          old="if(!env.FIREBASE_SERVICE_ACCOUNT_JSON)return;const sa=JSON.parse(env.FIREBASE_SERVICE_ACCOUNT_JSON);"
+          new="let raw=env.FIREBASE_SERVICE_ACCOUNT_JSON;if(!raw){try{raw=(globalThis as any).process.getBuiltinModule('fs').readFileSync('/etc/secrets/firebase-service-account.json','utf8');}catch{return;}}const sa=JSON.parse(raw);"
+          assert old in s
+          p.write_text(s.replace(old,new,1))
+          PY
+          bun install
+          bun build src/server-entry.ts --target=node --format=esm --outfile=server.mjs
+          node --check server.mjs
           git config user.name github-actions
           git config user.email github-actions@github.com
-          git add android-fcm-patch.py
-          git commit -m "Fix FCM patch Override anchor"
+          git add src/actions.ts server.mjs
+          git commit -m "Read FCM service account from Render secret file"
           git push

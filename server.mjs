@@ -10988,9 +10988,15 @@ async function fcmToken(sa) {
 }
 async function sendFcmToUser(ctx, identity, payload) {
   const env = globalThis.process?.env || {};
-  if (!env.FIREBASE_SERVICE_ACCOUNT_JSON)
-    return;
-  const sa = JSON.parse(env.FIREBASE_SERVICE_ACCOUNT_JSON);
+  let raw = env.FIREBASE_SERVICE_ACCOUNT_JSON;
+  if (!raw) {
+    try {
+      raw = globalThis.process.getBuiltinModule("fs").readFileSync("/etc/secrets/firebase-service-account.json", "utf8");
+    } catch {
+      return;
+    }
+  }
+  const sa = JSON.parse(raw);
   const projectId = sa.project_id || "uno-multiplayer-c3c1e";
   const db = ctx.db();
   const rows = await db.select().from(fcmTokens).where(eq(fcmTokens.identityKey, identity));

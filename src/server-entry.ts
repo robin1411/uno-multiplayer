@@ -109,6 +109,7 @@ sqlite.exec(`
   );
   CREATE INDEX IF NOT EXISTS game_invites_to_idx
     ON game_invites (to_key, status);
+  CREATE TABLE IF NOT EXISTS fcm_tokens (id INTEGER PRIMARY KEY AUTOINCREMENT, identity_key TEXT NOT NULL, token TEXT NOT NULL UNIQUE, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
   CREATE TABLE IF NOT EXISTS push_subscriptions (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     identity_key TEXT NOT NULL,

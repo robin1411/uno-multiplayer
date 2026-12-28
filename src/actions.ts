@@ -1998,6 +1998,12 @@ function isAllowedPushEndpoint(endpoint: string): boolean {
   );
 }
 
+
+let fcmAccessToken=''; let fcmAccessTokenExp=0;
+function fcmB64(data:any){const bytes=typeof data==='string'?new TextEncoder().encode(data):new Uint8Array(data);let bin='';bytes.forEach((b:number)=>bin+=String.fromCharCode(b));return btoa(bin).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');}
+async function fcmToken(sa:any){if(fcmAccessToken&&Date.now()<fcmAccessTokenExp-60000)return fcmAccessToken;const now=Math.floor(Date.now()/1000);const h=fcmB64(JSON.stringify({alg:'RS256',typ:'JWT'}));const c=fcmB64(JSON.stringify({iss:sa.client_email,scope:'https://www.googleapis.com/auth/firebase.messaging',aud:'https://oauth2.googleapis.com/token',iat:now,exp:now+3600}));const pem=String(sa.private_key).replace(/-----BEGIN PRIVATE KEY-----/,'').replace(/-----END PRIVATE KEY-----/,'').replace(/\\n/g,'').replace(/\s/g,'');const der=Uint8Array.from(atob(pem),(ch:string)=>ch.charCodeAt(0));const key=await crypto.subtle.importKey('pkcs8',der,{name:'RSASSA-PKCS1-v1_5',hash:'SHA-256'},false,['sign']);const sig=await crypto.subtle.sign('RSASSA-PKCS1-v1_5',key,new TextEncoder().encode(h+'.'+c));const jwt=h+'.'+c+'.'+fcmB64(sig);const res=await fetch('https://oauth2.googleapis.com/token',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:'grant_type='+encodeURIComponent('urn:ietf:params:oauth:grant-type:jwt-bearer')+'&assertion='+jwt});const data:any=await res.json();if(!data.access_token)throw new Error('FCM auth failed');fcmAccessToken=data.access_token;fcmAccessTokenExp=Date.now()+(data.expires_in||3600)*1000;return fcmAccessToken;}
+async function sendFcmToUser(ctx:any,identity:string,payload:{title:string;body:string;inviteId?:number}){const env=(globalThis as any).process?.env||{};if(!env.FIREBASE_SERVICE_ACCOUNT_JSON)return;const sa=JSON.parse(env.FIREBASE_SERVICE_ACCOUNT_JSON);const projectId=sa.project_id||'uno-multiplayer-c3c1e';const db=ctx.db<typeof schema>();const rows=await db.select().from(schema.fcmTokens).where(eq(schema.fcmTokens.identityKey,identity));if(!rows.length)return;const at=await fcmToken(sa);await Promise.all(rows.map(async(row:any)=>{const res=await fetch('https://fcm.googleapis.com/v1/projects/'+projectId+'/messages:send',{method:'POST',headers:{Authorization:'Bearer '+at,'Content-Type':'application/json'},body:JSON.stringify({message:{token:row.token,notification:{title:payload.title,body:payload.body},data:{inviteId:String(payload.inviteId||'')},android:{priority:'HIGH',notification:{channel_id:'uno_notifications'}}}})});if(res.status===400||res.status===404)await db.delete(schema.fcmTokens).where(eq(schema.fcmTokens.id,row.id));}));}
+
 async function sendPushToUser(
   ctx: Ctx,
   identityKey: string,
@@ -2009,6 +2015,7 @@ async function sendPushToUser(
       .select()
       .from(schema.pushSubscriptions)
       .where(eq(schema.pushSubscriptions.identityKey, identityKey));
+    await sendFcmToUser(ctx, identityKey, payload).catch(() => {});
     if (subs.length === 0) return;
     const keys = await getVapidKeys(ctx);
     const text = JSON.stringify(payload);
@@ -3464,6 +3471,21 @@ export const Actions = {
     },
   }),
 
+  saveFcmToken: defineAction({
+    request: z.object({ clientKey: z.string().optional(), token: z.string().min(20) }),
+    response: z.object({ ok: z.boolean() }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const now = new Date();
+      await db.insert(schema.fcmTokens).values({ identityKey: identityKey(ctx, args.clientKey), token: args.token, createdAt: now, updatedAt: now }).onConflictDoUpdate({ target: schema.fcmTokens.token, set: { identityKey: identityKey(ctx, args.clientKey), updatedAt: now } });
+      return { ok: true };
+    },
+  }),
+  removeFcmToken: defineAction({
+    request: z.object({ token: z.string() }),
+    response: z.object({ ok: z.boolean() }),
+    async handler(ctx, args) { const db = ctx.db<typeof schema>(); await db.delete(schema.fcmTokens).where(eq(schema.fcmTokens.token, args.token)); return { ok: true }; },
+  }),
   savePushSubscription: defineAction({
     description: "Saves this device's Web Push subscription so friend invites notify the phone even when the game is closed.",
     request: z.object({

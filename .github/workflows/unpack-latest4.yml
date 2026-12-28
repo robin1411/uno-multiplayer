@@ -24,7 +24,7 @@ jobs:
           cp -a "$SRC"/. .
           rm -rf .github
           cp -a /tmp/keep-github .github
-          rm -f uno-render-deploy-latest4.zip .github/workflows/unpack-latest4.yml
+          rm -f uno-render-deploy-latest4.zip
           git config user.name github-actions
           git config user.email github-actions@github.com
           git add -A

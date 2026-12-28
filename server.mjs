@@ -8272,6 +8272,46 @@ var tournaments = sqliteTable("tournaments", {
   createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull().$defaultFn(() => new Date),
   updatedAt: integer("updated_at", { mode: "timestamp_ms" }).notNull().$defaultFn(() => new Date)
 });
+var playerProfiles = sqliteTable("player_profiles", {
+  identityKey: text("identity_key").primaryKey(),
+  publicId: text("public_id").notNull().unique(),
+  name: text("name").notNull(),
+  avatar: text("avatar").notNull(),
+  avatarKey: text("avatar_key"),
+  lastSeenAt: integer("last_seen_at", { mode: "timestamp_ms" }).notNull().$defaultFn(() => new Date),
+  createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull().$defaultFn(() => new Date),
+  updatedAt: integer("updated_at", { mode: "timestamp_ms" }).notNull().$defaultFn(() => new Date)
+});
+var friendships = sqliteTable("friendships", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  requesterKey: text("requester_key").notNull(),
+  addresseeKey: text("addressee_key").notNull(),
+  status: text("status").notNull(),
+  createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull().$defaultFn(() => new Date),
+  updatedAt: integer("updated_at", { mode: "timestamp_ms" }).notNull().$defaultFn(() => new Date)
+});
+var gameInvites = sqliteTable("game_invites", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  fromKey: text("from_key").notNull(),
+  toKey: text("to_key").notNull(),
+  roomCode: text("room_code").notNull(),
+  status: text("status").notNull(),
+  createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull().$defaultFn(() => new Date),
+  expiresAt: integer("expires_at", { mode: "timestamp_ms" }).notNull()
+});
+var pushSubscriptions = sqliteTable("push_subscriptions", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  identityKey: text("identity_key").notNull(),
+  endpoint: text("endpoint").notNull().unique(),
+  p256dh: text("p256dh").notNull(),
+  auth: text("auth").notNull(),
+  createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull().$defaultFn(() => new Date),
+  updatedAt: integer("updated_at", { mode: "timestamp_ms" }).notNull().$defaultFn(() => new Date)
+});
+var serverConfig = sqliteTable("server_config", {
+  key: text("key").primaryKey(),
+  value: text("value").notNull()
+});
 var voiceSignals = sqliteTable("voice_signals", {
   id: integer("id").primaryKey({ autoIncrement: true }),
   roomCode: text("room_code").notNull(),
@@ -8829,7 +8869,8 @@ function newState(settings) {
     matchWinnerSeat: null,
     chatSeq: 0,
     tournament: null,
-    tournamentRecorded: false
+    tournamentRecorded: false,
+    removedKeys: []
   };
 }
 async function loadRoom(ctx, code) {
@@ -8839,7 +8880,31 @@ async function loadRoom(ctx, code) {
   if (!row)
     throw new Error("রুম পাওয়া যায়নি — কোডটা ঠিক আছে তো?");
   const state = JSON.parse(row.state);
+  state.phase ??= "lobby";
+  state.players = Array.isArray(state.players) ? state.players : [];
+  state.spectators = Array.isArray(state.spectators) ? state.spectators : [];
+  state.deck = Array.isArray(state.deck) ? state.deck : [];
+  state.discard = Array.isArray(state.discard) ? state.discard : [];
+  state.log = Array.isArray(state.log) ? state.log : [];
+  state.currentColor ??= "R";
+  state.turn = Number.isInteger(state.turn) ? state.turn : 0;
+  state.direction = state.direction === -1 ? -1 : 1;
+  state.pendingDraw = typeof state.pendingDraw === "number" ? state.pendingDraw : 0;
+  state.hasDrawn ??= false;
+  state.drawnCardId ??= null;
+  state.winnerSeat ??= null;
+  state.roundScore = typeof state.roundScore === "number" ? state.roundScore : 0;
+  state.round = typeof state.round === "number" ? state.round : 0;
+  state.turnDeadline ??= null;
+  state.eventSeq = typeof state.eventSeq === "number" ? state.eventSeq : 0;
+  state.lastEvent ??= null;
+  state.statsRecordedRound = typeof state.statsRecordedRound === "number" ? state.statsRecordedRound : 0;
   state.settings = Object.assign({
+    cardsPerPlayer: 8,
+    maxPlayers: 4,
+    timerSec: 30,
+    stacking: true,
+    isPublic: false,
     drawUntilPlayable: false,
     unoPenalty: true,
     unoPenaltyOnce: true,
@@ -8868,8 +8933,14 @@ async function loadRoom(ctx, code) {
   state.matchWinnerSeat ??= null;
   state.tournament ??= null;
   state.tournamentRecorded ??= false;
+  state.removedKeys = Array.isArray(state.removedKeys) ? state.removedKeys : [];
   state.chatSeq ??= state.eventSeq;
   for (const p of state.players) {
+    p.hand = Array.isArray(p.hand) ? p.hand : [];
+    p.isBot ??= false;
+    p.left ??= false;
+    p.score = typeof p.score === "number" ? p.score : 0;
+    p.wins = typeof p.wins === "number" ? p.wins : 0;
     p.unoArmed ??= false;
     p.unoSettled ??= false;
     p.avatarKey ??= null;
@@ -8992,7 +9063,9 @@ var roomViewSchema = object({
     isHost: boolean2(),
     isTurn: boolean2(),
     unoArmed: boolean2(),
-    level: number2()
+    level: number2(),
+    publicId: string2().nullable(),
+    relation: _enum(["me", "bot", "friend", "pending_out", "pending_in", "none"])
   })),
   voice: array(object({ seat: number2(), muted: boolean2() })),
   tournament: object({ code: string2(), matchId: string2() }).nullable(),
@@ -9075,6 +9148,9 @@ async function roomView(ctx, row, state, me) {
   const humanKeys = state.players.filter((p) => !p.isBot).map((p) => p.key);
   const statRows = humanKeys.length ? await db.select().from(playerStats).where(inArray(playerStats.identityKey, humanKeys)) : [];
   const levelByKey = new Map(statRows.map((r) => [r.identityKey, levelInfo(r.wins, r.games, r.points).level]));
+  const profileRows = humanKeys.length ? await db.select().from(playerProfiles).where(inArray(playerProfiles.identityKey, humanKeys)) : [];
+  const publicIdByKey = new Map(profileRows.map((r) => [r.identityKey, r.publicId]));
+  const relationByKey = await relationsFor(ctx, me, humanKeys);
   const voiceRows = await db.select().from(voiceSignals).where(and(eq(voiceSignals.roomCode, row.code), inArray(voiceSignals.kind, ["presence", "leave"]), gt(voiceSignals.createdAt, new Date(Date.now() - 35000)))).orderBy(desc(voiceSignals.id)).limit(200);
   const voiceBySeat = new Map;
   const voiceSeenSeats = new Set;
@@ -9113,7 +9189,9 @@ async function roomView(ctx, row, state, me) {
       isHost: p.key === row.hostKey,
       isTurn: state.phase === "playing" && state.turn === seat,
       unoArmed: p.unoArmed ?? false,
-      level: p.isBot ? 0 : levelByKey.get(p.key) ?? 1
+      level: p.isBot ? 0 : levelByKey.get(p.key) ?? 1,
+      publicId: p.isBot ? null : publicIdByKey.get(p.key) ?? null,
+      relation: p.isBot ? "bot" : p.key === me ? "me" : relationByKey.get(p.key) ?? "none"
     })),
     voice: [...voiceBySeat.values()].sort((a, b) => a.seat - b.seat),
     tournament: state.tournament ? { code: state.tournament.code, matchId: state.tournament.matchId } : null,
@@ -9220,6 +9298,8 @@ function requireTurn(state, me) {
   const seat = state.players.findIndex((p) => p.key === me);
   if (seat < 0)
     throw new Error("তুমি এই রুমের খেলোয়াড় না");
+  if (state.players[seat]?.left)
+    throw new Error("তুমি খেলা ছেড়ে গিয়েছিলে — আগে আবার খেলায় ফিরো");
   if (seat !== state.turn)
     throw new Error("এখন তোমার চাল না");
   return seat;
@@ -9288,7 +9368,15 @@ async function loadTournament(ctx, code) {
   if (!row)
     throw new Error("টুর্নামেন্ট পাওয়া যায়নি — কোডটা ঠিক আছে তো?");
   const t = JSON.parse(row.state);
+  t.name ??= "টুর্নামেন্ট";
+  t.size = typeof t.size === "number" ? t.size : 4;
+  t.phase ??= "open";
+  t.entrants = Array.isArray(t.entrants) ? t.entrants : [];
+  t.matches = Array.isArray(t.matches) ? t.matches : [];
+  t.champion ??= null;
   t.lastBotAdvance ??= 0;
+  for (const e of t.entrants)
+    e.avatarKey ??= null;
   return { row, t };
 }
 async function saveTournament(ctx, row, t) {
@@ -9544,6 +9632,283 @@ async function advanceTournamentBots(ctx, tRow, t) {
     } catch {}
   }
 }
+function b64urlEncode(bytes) {
+  let binary = "";
+  for (const b of bytes)
+    binary += String.fromCharCode(b);
+  return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+function b64urlDecode(value) {
+  const padded = value.replace(/-/g, "+").replace(/_/g, "/");
+  const binary = atob(padded + "=".repeat((4 - padded.length % 4) % 4));
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0;i < binary.length; i++)
+    bytes[i] = binary.charCodeAt(i);
+  return bytes;
+}
+function concatBytes(...parts) {
+  const total = parts.reduce((n, p) => n + p.length, 0);
+  const out = new Uint8Array(total);
+  let offset = 0;
+  for (const part of parts) {
+    out.set(part, offset);
+    offset += part.length;
+  }
+  return out;
+}
+async function hmacSha256(key, data) {
+  const cryptoKey = await crypto.subtle.importKey("raw", key, { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  return new Uint8Array(await crypto.subtle.sign("HMAC", cryptoKey, data));
+}
+async function hkdfExpand(prk, info, length) {
+  const out = [];
+  let previous = new Uint8Array(0);
+  let produced = 0;
+  for (let counter = 1;produced < length; counter++) {
+    previous = await hmacSha256(prk, concatBytes(previous, info, new Uint8Array([counter])));
+    out.push(previous);
+    produced += previous.length;
+  }
+  return concatBytes(...out).slice(0, length);
+}
+async function getVapidKeys(ctx) {
+  const db = ctx.db();
+  const read = async () => {
+    const rows = await db.select().from(serverConfig).where(eq(serverConfig.key, "vapid")).limit(1);
+    if (!rows[0])
+      return null;
+    try {
+      return JSON.parse(rows[0].value);
+    } catch {
+      return null;
+    }
+  };
+  const existing = await read();
+  if (existing)
+    return existing;
+  const pair = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign", "verify"]);
+  const jwk = await crypto.subtle.exportKey("jwk", pair.privateKey);
+  const rawPublic = concatBytes(new Uint8Array([4]), b64urlDecode(jwk.x ?? ""), b64urlDecode(jwk.y ?? ""));
+  const keys = {
+    publicKey: b64urlEncode(rawPublic),
+    privateJwk: jwk
+  };
+  await db.insert(serverConfig).values({ key: "vapid", value: JSON.stringify(keys) }).onConflictDoNothing();
+  return await read() ?? keys;
+}
+async function vapidAuthorization(endpoint, keys) {
+  const aud = new URL(endpoint).origin;
+  const header = b64urlEncode(new TextEncoder().encode(JSON.stringify({ typ: "JWT", alg: "ES256" })));
+  const payload = b64urlEncode(new TextEncoder().encode(JSON.stringify({
+    aud,
+    exp: Math.floor(Date.now() / 1000) + 12 * 3600,
+    sub: "mailto:uno-multiplayer@example.com"
+  })));
+  const signingInput = `${header}.${payload}`;
+  const privateKey = await crypto.subtle.importKey("jwk", keys.privateJwk, { name: "ECDSA", namedCurve: "P-256" }, false, ["sign"]);
+  const signature = new Uint8Array(await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, privateKey, new TextEncoder().encode(signingInput)));
+  return `vapid t=${signingInput}.${b64urlEncode(signature)}, k=${keys.publicKey}`;
+}
+async function encryptPushPayload(subscription, plaintext) {
+  const clientPublic = b64urlDecode(subscription.p256dh);
+  const authSecret = b64urlDecode(subscription.auth);
+  const ephemeral = await crypto.subtle.generateKey({ name: "ECDH", namedCurve: "P-256" }, true, ["deriveBits"]);
+  const serverPublic = new Uint8Array(await crypto.subtle.exportKey("raw", ephemeral.publicKey));
+  const clientKey = await crypto.subtle.importKey("raw", clientPublic, { name: "ECDH", namedCurve: "P-256" }, false, []);
+  const ecdhSecret = new Uint8Array(await crypto.subtle.deriveBits({ name: "ECDH", public: clientKey }, ephemeral.privateKey, 256));
+  const encoder = new TextEncoder;
+  const prkKey = await hmacSha256(authSecret, ecdhSecret);
+  const keyInfo = concatBytes(encoder.encode("WebPush: info\x00"), clientPublic, serverPublic);
+  const ikm = await hkdfExpand(prkKey, keyInfo, 32);
+  const salt = crypto.getRandomValues(new Uint8Array(16));
+  const prk = await hmacSha256(salt, ikm);
+  const cek = await hkdfExpand(prk, encoder.encode("Content-Encoding: aes128gcm\x00"), 16);
+  const nonce = await hkdfExpand(prk, encoder.encode("Content-Encoding: nonce\x00"), 12);
+  const aesKey = await crypto.subtle.importKey("raw", cek, { name: "AES-GCM" }, false, ["encrypt"]);
+  const padded = concatBytes(encoder.encode(plaintext), new Uint8Array([2]));
+  const ciphertext = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv: nonce }, aesKey, padded));
+  const recordSize = new Uint8Array(4);
+  new DataView(recordSize.buffer).setUint32(0, 4096);
+  return concatBytes(salt, recordSize, new Uint8Array([serverPublic.length]), serverPublic, ciphertext);
+}
+function isAllowedPushEndpoint(endpoint) {
+  let url;
+  try {
+    url = new URL(endpoint);
+  } catch {
+    return false;
+  }
+  if (url.protocol !== "https:")
+    return false;
+  if (url.username || url.password)
+    return false;
+  if (url.port && url.port !== "443")
+    return false;
+  const host = url.hostname.toLowerCase();
+  return host === "fcm.googleapis.com" || host === "web.push.apple.com" || host.endsWith(".push.apple.com") || host.endsWith(".push.services.mozilla.com") || host.endsWith(".notify.windows.com");
+}
+async function sendPushToUser(ctx, identityKey, payload) {
+  try {
+    const db = ctx.db();
+    const subs = await db.select().from(pushSubscriptions).where(eq(pushSubscriptions.identityKey, identityKey));
+    if (subs.length === 0)
+      return;
+    const keys = await getVapidKeys(ctx);
+    const text = JSON.stringify(payload);
+    await Promise.all(subs.map(async (sub) => {
+      if (!isAllowedPushEndpoint(sub.endpoint)) {
+        await db.delete(pushSubscriptions).where(eq(pushSubscriptions.id, sub.id));
+        return;
+      }
+      try {
+        const body = await encryptPushPayload(sub, text);
+        const response = await fetch(sub.endpoint, {
+          method: "POST",
+          headers: {
+            Authorization: await vapidAuthorization(sub.endpoint, keys),
+            "Content-Encoding": "aes128gcm",
+            "Content-Type": "application/octet-stream",
+            TTL: "600",
+            Urgency: "high"
+          },
+          body,
+          signal: AbortSignal.timeout(6000),
+          redirect: "manual"
+        });
+        if (response.status === 404 || response.status === 410) {
+          await db.delete(pushSubscriptions).where(eq(pushSubscriptions.id, sub.id));
+        }
+      } catch {}
+    }));
+  } catch {}
+}
+var friendPersonSchema = object({
+  publicId: string2(),
+  name: string2(),
+  avatar: string2(),
+  avatarUrl: string2().nullable(),
+  level: number2(),
+  online: boolean2(),
+  lastSeenAt: number2()
+});
+function makePublicId() {
+  const chars = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
+  let id = "P";
+  for (let i = 0;i < 9; i++)
+    id += chars[Math.floor(Math.random() * chars.length)];
+  return id;
+}
+async function upsertProfile(ctx, me, name, avatar, avatarKey) {
+  const db = ctx.db();
+  const now = new Date;
+  const existing = await db.select().from(playerProfiles).where(eq(playerProfiles.identityKey, me)).limit(1);
+  const prev = existing[0];
+  if (prev) {
+    const updated = await db.update(playerProfiles).set({ name, avatar, avatarKey: avatarKey ?? prev.avatarKey, lastSeenAt: now, updatedAt: now }).where(eq(playerProfiles.identityKey, me)).returning();
+    return updated[0] ?? prev;
+  }
+  for (let attempt = 0;attempt < 8; attempt++) {
+    const inserted = await db.insert(playerProfiles).values({
+      identityKey: me,
+      publicId: makePublicId(),
+      name,
+      avatar,
+      avatarKey,
+      lastSeenAt: now,
+      createdAt: now,
+      updatedAt: now
+    }).onConflictDoNothing().returning();
+    if (inserted[0])
+      return inserted[0];
+    const again = await db.select().from(playerProfiles).where(eq(playerProfiles.identityKey, me)).limit(1);
+    if (again[0])
+      return again[0];
+  }
+  throw new Error("প্রোফাইল তৈরি করা গেল না, আবার চেষ্টা করো");
+}
+async function profileByPublicId(ctx, publicId) {
+  const db = ctx.db();
+  const rows = await db.select().from(playerProfiles).where(eq(playerProfiles.publicId, publicId)).limit(1);
+  const row = rows[0];
+  if (!row)
+    throw new Error("এই খেলোয়াড়কে পাওয়া গেল না");
+  return row;
+}
+async function relationsFor(ctx, me, keys) {
+  const map = new Map;
+  const others = keys.filter((k) => k !== me);
+  if (others.length === 0)
+    return map;
+  const db = ctx.db();
+  const rows = await db.select().from(friendships).where(or(and(eq(friendships.requesterKey, me), inArray(friendships.addresseeKey, others)), and(eq(friendships.addresseeKey, me), inArray(friendships.requesterKey, others))));
+  for (const r of rows) {
+    const other = r.requesterKey === me ? r.addresseeKey : r.requesterKey;
+    map.set(other, r.status === "accepted" ? "friend" : r.requesterKey === me ? "pending_out" : "pending_in");
+  }
+  return map;
+}
+async function friendPeople(ctx, profiles) {
+  if (profiles.length === 0)
+    return [];
+  const db = ctx.db();
+  const urls = await avatarUrls(ctx, profiles.map((p) => p.avatarKey));
+  const stats = await db.select().from(playerStats).where(inArray(playerStats.identityKey, profiles.map((p) => p.identityKey)));
+  const levelByKey = new Map(stats.map((s) => [s.identityKey, levelInfo(s.wins, s.games, s.points).level]));
+  const now = Date.now();
+  return profiles.map((p) => ({
+    publicId: p.publicId,
+    name: p.name,
+    avatar: p.avatar,
+    avatarUrl: p.avatarKey ? urls.get(p.avatarKey) ?? null : null,
+    level: levelByKey.get(p.identityKey) ?? 1,
+    online: now - p.lastSeenAt.getTime() < 45000,
+    lastSeenAt: p.lastSeenAt.getTime()
+  }));
+}
+async function joinRoomInternal(ctx, me, code, name, avatar, avatarKey, asGuest) {
+  const { row, state } = await loadRoom(ctx, code);
+  if (state.removedKeys.includes(me))
+    throw new Error("হোস্ট তোমাকে এই রুম থেকে সরিয়ে দিয়েছে — এই রুমে আর ঢোকা যাবে না");
+  const photoKey = await validAvatarKey(ctx, avatarKey);
+  const profile = await upsertProfile(ctx, me, name, avatar, photoKey);
+  const effectivePhotoKey = photoKey ?? profile.avatarKey ?? null;
+  const existing = state.players.find((p) => p.key === me);
+  if (existing) {
+    existing.name = name;
+    existing.avatar = avatar;
+    existing.avatarKey = effectivePhotoKey;
+    existing.left = false;
+  } else if (!asGuest && state.phase !== "playing" && state.players.length < state.settings.maxPlayers) {
+    state.spectators = state.spectators.filter((s) => s.key !== me);
+    state.players.push({
+      key: me,
+      name,
+      avatar,
+      avatarKey: effectivePhotoKey,
+      isBot: false,
+      left: false,
+      hand: [],
+      score: 0,
+      wins: 0,
+      unoArmed: false,
+      unoSettled: false
+    });
+    emit(state, "join", `${name} রুমে ঢুকল`, state.players.length - 1, null);
+  } else {
+    const spec = state.spectators.find((s) => s.key === me);
+    if (spec) {
+      spec.name = name;
+      spec.avatar = avatar;
+      spec.avatarKey = effectivePhotoKey;
+    } else {
+      if (state.spectators.length >= 20)
+        throw new Error("দর্শক ভরে গেছে — একটু পরে আবার চেষ্টা করো");
+      state.spectators.push({ key: me, name, avatar, avatarKey: effectivePhotoKey });
+    }
+  }
+  await saveRoom(ctx, row, state);
+  return { code: row.code, room: await roomView(ctx, row, state, me) };
+}
 var Actions = {
   listLobby: defineAction({
     description: "Lists public UNO rooms, the caller's own rooms, and the leaderboard.",
@@ -9567,7 +9932,9 @@ var Actions = {
         wins: number2(),
         games: number2(),
         points: number2(),
-        level: number2()
+        level: number2(),
+        publicId: string2().nullable(),
+        relation: _enum(["me", "friend", "pending_out", "pending_in", "none"])
       })),
       me: object({
         wins: number2(),
@@ -9599,8 +9966,11 @@ var Actions = {
         } catch {
           continue;
         }
+        if (!Array.isArray(state.players) || !state.settings)
+          continue;
+        const maxPlayers = typeof state.settings.maxPlayers === "number" ? state.settings.maxPlayers : 4;
         const mine = state.players.some((p) => p.key === me) || row.hostKey === me;
-        const joinable = state.phase !== "playing" && state.players.length < state.settings.maxPlayers;
+        const joinable = state.phase !== "playing" && state.players.length < maxPlayers;
         if (!mine && !(state.settings.isPublic && joinable))
           continue;
         const host = state.players.find((p) => p.key === row.hostKey);
@@ -9608,14 +9978,14 @@ var Actions = {
           code: row.code,
           hostName: host?.name ?? "—",
           playerCount: state.players.length,
-          maxPlayers: state.settings.maxPlayers,
-          phase: state.phase,
-          isPublic: state.settings.isPublic,
-          cardsPerPlayer: state.settings.cardsPerPlayer,
+          maxPlayers,
+          phase: state.phase ?? "lobby",
+          isPublic: !!state.settings.isPublic,
+          cardsPerPlayer: typeof state.settings.cardsPerPlayer === "number" ? state.settings.cardsPerPlayer : 8,
           mine,
           updatedAt: row.updatedAt.getTime()
         });
-        if (rooms2.length >= 30)
+        if (rooms2.length >= 5)
           break;
       }
       const stats = await db.select().from(playerStats).orderBy(desc(playerStats.wins), desc(playerStats.points)).limit(15);
@@ -9633,21 +10003,26 @@ var Actions = {
         } catch {
           continue;
         }
+        if (!Array.isArray(ts.entrants))
+          continue;
         const mine = ts.entrants.some((e) => e.key === me) || t.hostKey === me;
         if (!mine && ts.phase !== "open")
           continue;
         tournaments2.push({
           code: t.code,
-          name: ts.name,
-          size: ts.size,
-          phase: ts.phase,
+          name: ts.name ?? "টুর্নামেন্ট",
+          size: typeof ts.size === "number" ? ts.size : 4,
+          phase: ts.phase ?? "open",
           entrantCount: ts.entrants.length,
           mine,
-          championName: ts.champion !== null ? ts.entrants[ts.champion]?.name ?? null : null
+          championName: ts.champion !== null && ts.champion !== undefined ? ts.entrants[ts.champion]?.name ?? null : null
         });
         if (tournaments2.length >= 10)
           break;
       }
+      const lbProfiles = stats.length ? await db.select().from(playerProfiles).where(inArray(playerProfiles.identityKey, stats.map((s) => s.identityKey))) : [];
+      const lbPublicId = new Map(lbProfiles.map((p) => [p.identityKey, p.publicId]));
+      const lbRelations = await relationsFor(ctx, me, stats.map((s) => s.identityKey));
       return {
         rooms: rooms2,
         leaderboard: stats.map((s) => ({
@@ -9657,7 +10032,9 @@ var Actions = {
           wins: s.wins,
           games: s.games,
           points: s.points,
-          level: levelInfo(s.wins, s.games, s.points).level
+          level: levelInfo(s.wins, s.games, s.points).level,
+          publicId: lbPublicId.get(s.identityKey) ?? null,
+          relation: s.identityKey === me ? "me" : lbRelations.get(s.identityKey) ?? "none"
         })),
         me: {
           wins: myStats?.wins ?? 0,
@@ -9694,12 +10071,14 @@ var Actions = {
         await db.delete(rooms).where(eq(rooms.id, s.id));
       }
       await db.delete(tournaments).where(lt(tournaments.updatedAt, cutoff));
+      const photoKey = await validAvatarKey(ctx, args.avatarKey);
+      const profile = await upsertProfile(ctx, me, args.name, args.avatar, photoKey);
       const state = newState(args.settings);
       state.players.push({
         key: me,
         name: args.name,
         avatar: args.avatar,
-        avatarKey: await validAvatarKey(ctx, args.avatarKey),
+        avatarKey: photoKey ?? profile.avatarKey ?? null,
         isBot: false,
         left: false,
         hand: [],
@@ -9743,44 +10122,7 @@ var Actions = {
     response: object({ code: string2(), room: roomViewSchema }),
     async handler(ctx, args) {
       const me = identityKey(ctx, args.clientKey);
-      const { row, state } = await loadRoom(ctx, args.code);
-      const photoKey = await validAvatarKey(ctx, args.avatarKey);
-      const existing = state.players.find((p) => p.key === me);
-      if (existing) {
-        existing.name = args.name;
-        existing.avatar = args.avatar;
-        existing.avatarKey = photoKey;
-        existing.left = false;
-      } else if (!args.asGuest && state.phase !== "playing" && state.players.length < state.settings.maxPlayers) {
-        state.spectators = state.spectators.filter((s) => s.key !== me);
-        state.players.push({
-          key: me,
-          name: args.name,
-          avatar: args.avatar,
-          avatarKey: photoKey,
-          isBot: false,
-          left: false,
-          hand: [],
-          score: 0,
-          wins: 0,
-          unoArmed: false,
-          unoSettled: false
-        });
-        emit(state, "join", `${args.name} রুমে ঢুকল`, state.players.length - 1, null);
-      } else {
-        const spec = state.spectators.find((s) => s.key === me);
-        if (spec) {
-          spec.name = args.name;
-          spec.avatar = args.avatar;
-          spec.avatarKey = photoKey;
-        } else {
-          if (state.spectators.length >= 20)
-            throw new Error("দর্শক ভরে গেছে — একটু পরে আবার চেষ্টা করো");
-          state.spectators.push({ key: me, name: args.name, avatar: args.avatar, avatarKey: photoKey });
-        }
-      }
-      await saveRoom(ctx, row, state);
-      return { code: row.code, room: await roomView(ctx, row, state, me) };
+      return joinRoomInternal(ctx, me, args.code, args.name, args.avatar, args.avatarKey, args.asGuest);
     }
   }),
   getRoom: defineAction({
@@ -9839,6 +10181,8 @@ var Actions = {
         throw new Error("এই সিটে কেউ নেই");
       if (target.key === me)
         throw new Error("নিজেকে সরানো যাবে না");
+      if (!target.isBot && !state.removedKeys.includes(target.key))
+        state.removedKeys.push(target.key);
       if (state.phase === "playing") {
         target.left = true;
         emit(state, "removed", humanOnlyRoom(state) ? `${target.name}-কে মাঝপথে সরিয়ে দেওয়া হলো (abandoned হিসেবে রেকর্ড হলো)` : `${target.name}-কে মাঝপথে সরিয়ে দেওয়া হলো — সিট বট চালাবে (abandoned হিসেবে রেকর্ড হলো)`, args.seat, null);
@@ -9889,6 +10233,8 @@ var Actions = {
       if (seat < 0)
         throw new Error("তুমি এই রুমের খেলোয়াড় না");
       const player = state.players[seat];
+      if (player.left)
+        throw new Error("তুমি খেলা ছেড়ে গিয়েছিলে — আগে আবার খেলায় ফিরো");
       const card = player.hand.find((c) => c.id === args.cardId);
       if (!card)
         throw new Error("এই কার্ড তোমার হাতে নেই");
@@ -9962,6 +10308,8 @@ var Actions = {
         throw new Error("তুমি এই রুমের খেলোয়াড় না");
       if (state.phase !== "playing")
         throw new Error("খেলা চলছে না");
+      if (player.left)
+        throw new Error("তুমি খেলা ছেড়ে গিয়েছিলে — আগে আবার খেলায় ফিরো");
       if (player.hand.length !== 2)
         throw new Error(`UNO বাটন শুধু ২ কার্ড বাকি থাকলে চাপা যায় — তোমার হাতে এখন ${player.hand.length} কার্ড`);
       if (player.unoSettled && state.settings.unoPenaltyOnce) {
@@ -10162,6 +10510,8 @@ var Actions = {
       const key = `avatars/${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}.${ext}`;
       await ctx.blobs.put(key, bytes, { contentType: args.mimeType });
       const avatarUrl = await ctx.blobs.getUrl(key);
+      const db0 = ctx.db();
+      await db0.update(playerProfiles).set({ avatarKey: key, updatedAt: new Date }).where(eq(playerProfiles.identityKey, me));
       let room = null;
       if (args.code) {
         const loaded = await loadRoom(ctx, args.code);
@@ -10188,6 +10538,9 @@ var Actions = {
     response: object({ room: roomViewSchema.nullable() }),
     async handler(ctx, args) {
       const me = identityKey(ctx, args.clientKey);
+      const db = ctx.db();
+      await db.update(playerProfiles).set({ avatarKey: null, updatedAt: new Date }).where(eq(playerProfiles.identityKey, me));
+      await db.update(playerStats).set({ avatarKey: null, updatedAt: new Date }).where(eq(playerStats.identityKey, me));
       let room = null;
       if (args.code) {
         const loaded = await loadRoom(ctx, args.code);
@@ -10517,6 +10870,334 @@ var Actions = {
         }))
       };
     }
+  }),
+  getPushConfig: defineAction({
+    description: "Returns the VAPID public key the client needs to subscribe to Web Push invite notifications.",
+    request: object({ clientKey }),
+    response: object({ vapidPublicKey: string2() }),
+    async handler(ctx) {
+      const keys = await getVapidKeys(ctx);
+      return { vapidPublicKey: keys.publicKey };
+    }
+  }),
+  savePushSubscription: defineAction({
+    description: "Saves this device's Web Push subscription so friend invites notify the phone even when the game is closed.",
+    request: object({
+      clientKey,
+      endpoint: string2().url().max(600),
+      p256dh: string2().min(20).max(200),
+      auth: string2().min(8).max(100)
+    }),
+    response: object({ ok: boolean2() }),
+    async handler(ctx, args) {
+      const me = identityKey(ctx, args.clientKey);
+      if (!isAllowedPushEndpoint(args.endpoint))
+        throw new Error("এই ডিভাইসে নোটিফিকেশন চালু করা গেল না");
+      const db = ctx.db();
+      const existing = await db.select().from(pushSubscriptions).where(eq(pushSubscriptions.endpoint, args.endpoint)).limit(1);
+      if (existing[0]) {
+        await db.update(pushSubscriptions).set({
+          identityKey: me,
+          p256dh: args.p256dh,
+          auth: args.auth,
+          updatedAt: new Date
+        }).where(eq(pushSubscriptions.id, existing[0].id));
+      } else {
+        await db.insert(pushSubscriptions).values({
+          identityKey: me,
+          endpoint: args.endpoint,
+          p256dh: args.p256dh,
+          auth: args.auth
+        });
+      }
+      return { ok: true };
+    }
+  }),
+  removePushSubscription: defineAction({
+    description: "Removes this device's Web Push subscription.",
+    request: object({ clientKey, endpoint: string2().url().max(600) }),
+    response: object({ ok: boolean2() }),
+    async handler(ctx, args) {
+      const me = identityKey(ctx, args.clientKey);
+      const db = ctx.db();
+      await db.delete(pushSubscriptions).where(and(eq(pushSubscriptions.identityKey, me), eq(pushSubscriptions.endpoint, args.endpoint)));
+      return { ok: true };
+    }
+  }),
+  getFriends: defineAction({
+    description: "Registers/refreshes the caller's player profile (presence heartbeat) and returns friends, incoming/outgoing friend requests, and pending game invites.",
+    request: object({
+      clientKey,
+      name: nameInput,
+      avatar: avatarInput,
+      avatarKey: avatarKeyInput
+    }),
+    response: object({
+      myPublicId: string2(),
+      friends: array(friendPersonSchema),
+      incomingRequests: array(friendPersonSchema),
+      outgoingRequests: array(friendPersonSchema),
+      invites: array(object({
+        id: number2(),
+        from: friendPersonSchema,
+        playerCount: number2(),
+        maxPlayers: number2(),
+        phase: string2(),
+        expiresAt: number2()
+      }))
+    }),
+    async handler(ctx, args) {
+      const me = identityKey(ctx, args.clientKey);
+      const db = ctx.db();
+      const myProfile = await upsertProfile(ctx, me, args.name, args.avatar, await validAvatarKey(ctx, args.avatarKey));
+      const rows = await db.select().from(friendships).where(or(eq(friendships.requesterKey, me), eq(friendships.addresseeKey, me))).orderBy(desc(friendships.updatedAt));
+      const otherKeys = [
+        ...new Set(rows.map((r) => r.requesterKey === me ? r.addresseeKey : r.requesterKey))
+      ];
+      const profiles = otherKeys.length ? await db.select().from(playerProfiles).where(inArray(playerProfiles.identityKey, otherKeys)) : [];
+      const profileByKey = new Map(profiles.map((p) => [p.identityKey, p]));
+      const pick = (pred) => rows.filter(pred).map((r) => profileByKey.get(r.requesterKey === me ? r.addresseeKey : r.requesterKey)).filter((p) => !!p);
+      const friends = await friendPeople(ctx, pick((r) => r.status === "accepted"));
+      friends.sort((a, b) => Number(b.online) - Number(a.online) || b.lastSeenAt - a.lastSeenAt);
+      const incomingRequests = await friendPeople(ctx, pick((r) => r.status === "pending" && r.addresseeKey === me));
+      const outgoingRequests = await friendPeople(ctx, pick((r) => r.status === "pending" && r.requesterKey === me));
+      const now = new Date;
+      await db.delete(gameInvites).where(and(eq(gameInvites.status, "pending"), lt(gameInvites.expiresAt, now)));
+      const inviteRows = await db.select().from(gameInvites).where(and(eq(gameInvites.toKey, me), eq(gameInvites.status, "pending"), gt(gameInvites.expiresAt, now))).orderBy(desc(gameInvites.createdAt)).limit(10);
+      const invites = [];
+      for (const inv of inviteRows) {
+        let roomInfo;
+        try {
+          const { state } = await loadRoom(ctx, inv.roomCode);
+          if (state.players.some((p) => p.key === me))
+            continue;
+          if (state.tournament)
+            continue;
+          if (state.removedKeys.includes(me))
+            continue;
+          if (state.phase !== "playing" && state.players.length >= state.settings.maxPlayers)
+            continue;
+          roomInfo = {
+            playerCount: state.players.length,
+            maxPlayers: state.settings.maxPlayers,
+            phase: state.phase
+          };
+        } catch {
+          continue;
+        }
+        const fromProfiles = await db.select().from(playerProfiles).where(eq(playerProfiles.identityKey, inv.fromKey)).limit(1);
+        const fromProfile = fromProfiles[0];
+        if (!fromProfile)
+          continue;
+        const [from] = await friendPeople(ctx, [fromProfile]);
+        if (!from)
+          continue;
+        invites.push({
+          id: inv.id,
+          from,
+          ...roomInfo,
+          expiresAt: inv.expiresAt.getTime()
+        });
+      }
+      return {
+        myPublicId: myProfile.publicId,
+        friends,
+        incomingRequests,
+        outgoingRequests,
+        invites
+      };
+    }
+  }),
+  searchPlayers: defineAction({
+    description: "Searches players by name to add as friends, with each result's relation to the caller.",
+    request: object({ clientKey, query: string2().trim().min(1).max(24) }),
+    response: object({
+      results: array(friendPersonSchema.extend({
+        relation: _enum(["friend", "pending_out", "pending_in", "none"])
+      }))
+    }),
+    async handler(ctx, args) {
+      const me = identityKey(ctx, args.clientKey);
+      const db = ctx.db();
+      const escaped = args.query.replace(/[%_\\]/g, "");
+      if (!escaped)
+        return { results: [] };
+      const profiles = await db.select().from(playerProfiles).where(and(ne(playerProfiles.identityKey, me), like(playerProfiles.name, `%${escaped}%`))).orderBy(desc(playerProfiles.lastSeenAt)).limit(10);
+      const people = await friendPeople(ctx, profiles);
+      const relations = await relationsFor(ctx, me, profiles.map((p) => p.identityKey));
+      return {
+        results: people.map((person, i) => ({
+          ...person,
+          relation: relations.get(profiles[i]?.identityKey ?? "") ?? "none"
+        }))
+      };
+    }
+  }),
+  sendFriendRequest: defineAction({
+    description: "Sends a friend request to a player by public id; if they already requested the caller, accepts theirs instead.",
+    request: object({ clientKey, publicId: string2().min(4).max(20) }),
+    response: object({
+      status: _enum(["pending", "accepted"])
+    }),
+    async handler(ctx, args) {
+      const me = identityKey(ctx, args.clientKey);
+      const target = await profileByPublicId(ctx, args.publicId);
+      if (target.identityKey === me)
+        throw new Error("নিজেকেই বন্ধু করা যাবে না");
+      const db = ctx.db();
+      const existing = await db.select().from(friendships).where(or(and(eq(friendships.requesterKey, me), eq(friendships.addresseeKey, target.identityKey)), and(eq(friendships.requesterKey, target.identityKey), eq(friendships.addresseeKey, me)))).limit(1);
+      const row = existing[0];
+      if (row) {
+        if (row.status === "accepted")
+          return { status: "accepted" };
+        if (row.addresseeKey === me) {
+          await db.update(friendships).set({ status: "accepted", updatedAt: new Date }).where(eq(friendships.id, row.id));
+          ctx.invalidateQueries();
+          return { status: "accepted" };
+        }
+        return { status: "pending" };
+      }
+      await db.insert(friendships).values({
+        requesterKey: me,
+        addresseeKey: target.identityKey,
+        status: "pending"
+      });
+      ctx.invalidateQueries();
+      const myProfiles = await db.select().from(playerProfiles).where(eq(playerProfiles.identityKey, me)).limit(1);
+      await sendPushToUser(ctx, target.identityKey, {
+        title: "UNO Multiplayer",
+        body: `${myProfiles[0]?.name ?? "একজন খেলোয়াড়"} তোমাকে বন্ধু যোগ করতে চায়`,
+        inviteId: null
+      });
+      return { status: "pending" };
+    }
+  }),
+  respondFriendRequest: defineAction({
+    description: "Accepts or declines an incoming friend request.",
+    request: object({
+      clientKey,
+      publicId: string2().min(4).max(20),
+      accept: boolean2()
+    }),
+    response: object({ ok: boolean2() }),
+    async handler(ctx, args) {
+      const me = identityKey(ctx, args.clientKey);
+      const target = await profileByPublicId(ctx, args.publicId);
+      const db = ctx.db();
+      const rows = await db.select().from(friendships).where(and(eq(friendships.requesterKey, target.identityKey), eq(friendships.addresseeKey, me), eq(friendships.status, "pending"))).limit(1);
+      const row = rows[0];
+      if (!row)
+        throw new Error("এই অনুরোধটা আর নেই");
+      if (args.accept) {
+        await db.update(friendships).set({ status: "accepted", updatedAt: new Date }).where(eq(friendships.id, row.id));
+      } else {
+        await db.delete(friendships).where(eq(friendships.id, row.id));
+      }
+      ctx.invalidateQueries();
+      return { ok: true };
+    }
+  }),
+  removeFriend: defineAction({
+    description: "Removes a friend, or cancels a pending friend request in either direction.",
+    request: object({ clientKey, publicId: string2().min(4).max(20) }),
+    response: object({ ok: boolean2() }),
+    async handler(ctx, args) {
+      const me = identityKey(ctx, args.clientKey);
+      const target = await profileByPublicId(ctx, args.publicId);
+      const db = ctx.db();
+      await db.delete(friendships).where(or(and(eq(friendships.requesterKey, me), eq(friendships.addresseeKey, target.identityKey)), and(eq(friendships.requesterKey, target.identityKey), eq(friendships.addresseeKey, me))));
+      ctx.invalidateQueries();
+      return { ok: true };
+    }
+  }),
+  inviteFriend: defineAction({
+    description: "Invites an accepted friend into a room the caller is in. The friend gets a join prompt and enters without typing any room code.",
+    request: object({
+      clientKey,
+      publicId: string2().min(4).max(20),
+      code: codeInput
+    }),
+    response: object({ ok: boolean2() }),
+    async handler(ctx, args) {
+      const me = identityKey(ctx, args.clientKey);
+      const target = await profileByPublicId(ctx, args.publicId);
+      const relations = await relationsFor(ctx, me, [target.identityKey]);
+      if (relations.get(target.identityKey) !== "friend")
+        throw new Error("শুধু বন্ধুকেই খেলায় ডাকা যাবে — আগে বন্ধু যোগ করো");
+      const { row, state } = await loadRoom(ctx, args.code);
+      if (!state.players.some((p) => p.key === me))
+        throw new Error("তুমি এই রুমে নেই — আগে রুমে ঢোকো");
+      if (state.tournament)
+        throw new Error("টুর্নামেন্ট ম্যাচে বন্ধু ডাকা যাবে না");
+      if (state.removedKeys.includes(target.identityKey))
+        throw new Error(`${target.name}-কে এই রুম থেকে সরিয়ে দেওয়া হয়েছে`);
+      if (state.players.some((p) => p.key === target.identityKey))
+        throw new Error(`${target.name} ইতিমধ্যে এই রুমেই আছে`);
+      if (state.phase !== "playing" && state.players.length >= state.settings.maxPlayers)
+        throw new Error("রুম ভরে গেছে — সিট খালি হলে আবার ডাকো");
+      const db = ctx.db();
+      const expiresAt = new Date(Date.now() + 10 * 60 * 1000);
+      const existing = await db.select().from(gameInvites).where(and(eq(gameInvites.fromKey, me), eq(gameInvites.toKey, target.identityKey), eq(gameInvites.roomCode, row.code), eq(gameInvites.status, "pending"))).limit(1);
+      let inviteId = null;
+      if (existing[0]) {
+        inviteId = existing[0].id;
+        await db.update(gameInvites).set({ expiresAt }).where(eq(gameInvites.id, existing[0].id));
+      } else {
+        const inserted = await db.insert(gameInvites).values({
+          fromKey: me,
+          toKey: target.identityKey,
+          roomCode: row.code,
+          status: "pending",
+          expiresAt
+        }).returning();
+        inviteId = inserted[0]?.id ?? null;
+      }
+      ctx.invalidateQueries();
+      const myProfiles = await db.select().from(playerProfiles).where(eq(playerProfiles.identityKey, me)).limit(1);
+      const myName = myProfiles[0]?.name ?? "বন্ধু";
+      await sendPushToUser(ctx, target.identityKey, {
+        title: "UNO Multiplayer",
+        body: `${myName} তোমাকে খেলায় ডাকছে — চাপ দিলেই রুমে ঢুকে যাবে`,
+        inviteId
+      });
+      return { ok: true };
+    }
+  }),
+  respondInvite: defineAction({
+    description: "Accepts a friend's game invite (joining their room directly, no code needed) or declines it.",
+    request: object({
+      clientKey,
+      inviteId: number2().int().positive(),
+      accept: boolean2(),
+      name: nameInput,
+      avatar: avatarInput,
+      avatarKey: avatarKeyInput
+    }),
+    response: object({
+      code: string2().nullable(),
+      room: roomViewSchema.nullable()
+    }),
+    async handler(ctx, args) {
+      const me = identityKey(ctx, args.clientKey);
+      const db = ctx.db();
+      const rows = await db.select().from(gameInvites).where(and(eq(gameInvites.id, args.inviteId), eq(gameInvites.toKey, me), eq(gameInvites.status, "pending"))).limit(1);
+      const inv = rows[0];
+      if (!inv)
+        throw new Error("এই আমন্ত্রণটা আর নেই");
+      if (inv.expiresAt.getTime() < Date.now()) {
+        await db.delete(gameInvites).where(eq(gameInvites.id, inv.id));
+        throw new Error("আমন্ত্রণের সময় শেষ — বন্ধুকে আবার ডাকতে বলো");
+      }
+      if (!args.accept) {
+        await db.update(gameInvites).set({ status: "declined" }).where(eq(gameInvites.id, inv.id));
+        ctx.invalidateQueries();
+        return { code: null, room: null };
+      }
+      const joined = await joinRoomInternal(ctx, me, inv.roomCode, args.name, args.avatar, args.avatarKey, false);
+      await db.update(gameInvites).set({ status: "accepted" }).where(eq(gameInvites.id, inv.id));
+      ctx.invalidateQueries();
+      return joined;
+    }
   })
 };
 
@@ -10577,6 +11258,52 @@ sqlite.exec(`
     kind TEXT NOT NULL,
     payload TEXT NOT NULL,
     created_at INTEGER NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS player_profiles (
+    identity_key TEXT PRIMARY KEY,
+    public_id TEXT NOT NULL UNIQUE,
+    name TEXT NOT NULL,
+    avatar TEXT NOT NULL,
+    avatar_key TEXT,
+    last_seen_at INTEGER NOT NULL,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS friendships (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    requester_key TEXT NOT NULL,
+    addressee_key TEXT NOT NULL,
+    status TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+  );
+  CREATE UNIQUE INDEX IF NOT EXISTS friendships_pair_idx
+    ON friendships (requester_key, addressee_key);
+  CREATE TABLE IF NOT EXISTS game_invites (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    from_key TEXT NOT NULL,
+    to_key TEXT NOT NULL,
+    room_code TEXT NOT NULL,
+    status TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    expires_at INTEGER NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS game_invites_to_idx
+    ON game_invites (to_key, status);
+  CREATE TABLE IF NOT EXISTS push_subscriptions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    identity_key TEXT NOT NULL,
+    endpoint TEXT NOT NULL UNIQUE,
+    p256dh TEXT NOT NULL,
+    auth TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS push_subscriptions_identity_idx
+    ON push_subscriptions (identity_key);
+  CREATE TABLE IF NOT EXISTS server_config (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
   );
 `);
 try {
@@ -10660,14 +11387,16 @@ var CORS_HEADERS = {
   "access-control-max-age": "86400"
 };
 function sendJson(res, status, body) {
-  const text = JSON.stringify(body);
-  res.writeHead(status, {
-    "content-type": "application/json; charset=utf-8",
-    "x-content-type-options": "nosniff",
-    "cache-control": "no-store",
-    ...CORS_HEADERS
-  });
-  res.end(text);
+  try {
+    const text = JSON.stringify(body);
+    res.writeHead(status, {
+      "content-type": "application/json; charset=utf-8",
+      "x-content-type-options": "nosniff",
+      "cache-control": "no-store",
+      ...CORS_HEADERS
+    });
+    res.end(text);
+  } catch {}
 }
 function readBody(req, limit) {
   return new Promise((resolve, reject) => {
@@ -10712,8 +11441,7 @@ async function handleAction(req, res) {
     sendJson(res, 200, { data: def.response.parse(result) });
   } catch (e) {
     const message = e instanceof Error ? e.message : "";
-    if (message && message.length <= 300 && !message.includes(`
-`)) {
+    if (message && message.length <= 300 && /[\u0980-\u09FF]/.test(message)) {
       sendJson(res, 400, { error: message });
     } else {
       console.error(`action ${name} failed:`, e);
@@ -10721,20 +11449,44 @@ async function handleAction(req, res) {
     }
   }
 }
-function serveFile(res, path, cache, extra = {}) {
-  const body = readFileSync(path);
+function serveFile(req, res, path, cache, extra = {}) {
+  let body;
+  try {
+    body = readFileSync(path);
+  } catch {
+    sendJson(res, 404, { error: "পাওয়া যায়নি" });
+    return;
+  }
   res.writeHead(200, {
     "content-type": MIME[extname(path).toLowerCase()] ?? "application/octet-stream",
+    "content-length": body.length,
     "x-content-type-options": "nosniff",
     "cache-control": cache,
     ...CORS_HEADERS,
     ...extra
   });
-  res.end(body);
+  res.end(req.method === "HEAD" ? undefined : body);
 }
 var server = createServer((req, res) => {
+  try {
+    handleRequest(req, res);
+  } catch (e) {
+    console.error("request failed:", e);
+    if (!res.headersSent)
+      sendJson(res, 500, { error: "সার্ভারে সমস্যা হলো — আবার চেষ্টা করো" });
+    else
+      res.end();
+  }
+});
+function handleRequest(req, res) {
   const url = new URL(req.url ?? "/", "http://localhost");
-  const path = decodeURIComponent(url.pathname);
+  let path;
+  try {
+    path = decodeURIComponent(url.pathname);
+  } catch {
+    sendJson(res, 400, { error: "ঠিকানাটা ঠিক নেই" });
+    return;
+  }
   if (req.method === "OPTIONS") {
     res.writeHead(204, CORS_HEADERS);
     res.end();
@@ -10756,7 +11508,7 @@ var server = createServer((req, res) => {
   if (path.startsWith("/blobs/")) {
     const file = blobPath(path.slice("/blobs/".length));
     if (file && existsSync(file)) {
-      serveFile(res, file, "public, max-age=31536000, immutable", {
+      serveFile(req, res, file, "public, max-age=31536000, immutable", {
         "content-security-policy": "sandbox"
       });
     } else {
@@ -10767,16 +11519,16 @@ var server = createServer((req, res) => {
   if (req.method === "GET" || req.method === "HEAD") {
     const relative = normalize(path).replace(/^(\.\.[/\\])+/, "");
     const file = join(PUBLIC_DIR, relative);
-    if (file.startsWith(PUBLIC_DIR) && existsSync(file) && statSync(file).isFile()) {
+    if ((file === PUBLIC_DIR || file.startsWith(PUBLIC_DIR + "/")) && existsSync(file) && statSync(file).isFile()) {
       const cache = relative.startsWith("/assets/") ? "public, max-age=31536000, immutable" : "no-cache";
-      serveFile(res, file, cache);
+      serveFile(req, res, file, cache);
       return;
     }
-    serveFile(res, join(PUBLIC_DIR, "index.html"), "no-cache");
+    serveFile(req, res, join(PUBLIC_DIR, "index.html"), "no-cache");
     return;
   }
   sendJson(res, 405, { error: "method not allowed" });
-});
+}
 var port = Number(process.env.PORT ?? 1e4);
 server.listen(port, "0.0.0.0", () => {
   console.log(`UNO Multiplayer listening on port ${port}`);

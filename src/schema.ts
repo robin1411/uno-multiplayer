@@ -57,6 +57,76 @@ export const tournaments = sqliteTable("tournaments", {
     .$defaultFn(() => new Date()),
 });
 
+// Friend system: a searchable player directory. publicId is the opaque
+// handle other players see — identity keys never leave the server.
+export const playerProfiles = sqliteTable("player_profiles", {
+  identityKey: text("identity_key").primaryKey(),
+  publicId: text("public_id").notNull().unique(),
+  name: text("name").notNull(),
+  avatar: text("avatar").notNull(),
+  avatarKey: text("avatar_key"),
+  lastSeenAt: integer("last_seen_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+  createdAt: integer("created_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+  updatedAt: integer("updated_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+});
+
+// One row per pair, whichever direction the request was sent.
+// status: "pending" | "accepted".
+export const friendships = sqliteTable("friendships", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  requesterKey: text("requester_key").notNull(),
+  addresseeKey: text("addressee_key").notNull(),
+  status: text("status").notNull(),
+  createdAt: integer("created_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+  updatedAt: integer("updated_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+});
+
+// A friend invited into a room: accepting joins that room directly,
+// no room code to type. status: "pending" | "accepted" | "declined".
+export const gameInvites = sqliteTable("game_invites", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  fromKey: text("from_key").notNull(),
+  toKey: text("to_key").notNull(),
+  roomCode: text("room_code").notNull(),
+  status: text("status").notNull(),
+  createdAt: integer("created_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+  expiresAt: integer("expires_at", { mode: "timestamp_ms" }).notNull(),
+});
+
+// Web Push subscriptions so a friend invite reaches the phone even when
+// the game is fully closed (browser/PWA). One row per device endpoint.
+export const pushSubscriptions = sqliteTable("push_subscriptions", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  identityKey: text("identity_key").notNull(),
+  endpoint: text("endpoint").notNull().unique(),
+  p256dh: text("p256dh").notNull(),
+  auth: text("auth").notNull(),
+  createdAt: integer("created_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+  updatedAt: integer("updated_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+});
+
+// Small key/value store; holds the generated VAPID keypair for Web Push.
+export const serverConfig = sqliteTable("server_config", {
+  key: text("key").primaryKey(),
+  value: text("value").notNull(),
+});
+
 // WebRTC signaling for realtime voice chat (offer/answer/ICE between seats).
 export const voiceSignals = sqliteTable("voice_signals", {
   id: integer("id").primaryKey({ autoIncrement: true }),

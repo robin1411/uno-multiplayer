@@ -78,6 +78,52 @@ sqlite.exec(`
     payload TEXT NOT NULL,
     created_at INTEGER NOT NULL
   );
+  CREATE TABLE IF NOT EXISTS player_profiles (
+    identity_key TEXT PRIMARY KEY,
+    public_id TEXT NOT NULL UNIQUE,
+    name TEXT NOT NULL,
+    avatar TEXT NOT NULL,
+    avatar_key TEXT,
+    last_seen_at INTEGER NOT NULL,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS friendships (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    requester_key TEXT NOT NULL,
+    addressee_key TEXT NOT NULL,
+    status TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+  );
+  CREATE UNIQUE INDEX IF NOT EXISTS friendships_pair_idx
+    ON friendships (requester_key, addressee_key);
+  CREATE TABLE IF NOT EXISTS game_invites (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    from_key TEXT NOT NULL,
+    to_key TEXT NOT NULL,
+    room_code TEXT NOT NULL,
+    status TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    expires_at INTEGER NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS game_invites_to_idx
+    ON game_invites (to_key, status);
+  CREATE TABLE IF NOT EXISTS push_subscriptions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    identity_key TEXT NOT NULL,
+    endpoint TEXT NOT NULL UNIQUE,
+    p256dh TEXT NOT NULL,
+    auth TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS push_subscriptions_identity_idx
+    ON push_subscriptions (identity_key);
+  CREATE TABLE IF NOT EXISTS server_config (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+  );
 `);
 // Existing standalone DBs predate the abandoned column.
 try {
@@ -177,14 +223,18 @@ const CORS_HEADERS: Record<string, string> = {
 };
 
 function sendJson(res: ServerResponse, status: number, body: unknown) {
-  const text = JSON.stringify(body);
-  res.writeHead(status, {
-    "content-type": "application/json; charset=utf-8",
-    "x-content-type-options": "nosniff",
-    "cache-control": "no-store",
-    ...CORS_HEADERS,
-  });
-  res.end(text);
+  try {
+    const text = JSON.stringify(body);
+    res.writeHead(status, {
+      "content-type": "application/json; charset=utf-8",
+      "x-content-type-options": "nosniff",
+      "cache-control": "no-store",
+      ...CORS_HEADERS,
+    });
+    res.end(text);
+  } catch {
+    /* socket already gone (oversized body, client hung up) */
+  }
 }
 
 function readBody(req: IncomingMessage, limit: number): Promise<string> {
@@ -235,9 +285,10 @@ async function handleAction(req: IncomingMessage, res: ServerResponse) {
     sendJson(res, 200, { data: def.response.parse(result) });
   } catch (e) {
     const message = e instanceof Error ? e.message : "";
-    // The engine's own one-line Bengali errors go to the player as-is;
-    // anything else (crash, DB) becomes a plain retry message.
-    if (message && message.length <= 300 && !message.includes("\n")) {
+    // The engine's own Bengali errors go to the player as-is; anything
+    // else (crash, DB, JS TypeError) becomes a plain retry message —
+    // internal error text must not leak to whoever pokes the API.
+    if (message && message.length <= 300 && /[\u0980-\u09FF]/.test(message)) {
       sendJson(res, 400, { error: message });
     } else {
       console.error(`action ${name} failed:`, e);
@@ -246,21 +297,47 @@ async function handleAction(req: IncomingMessage, res: ServerResponse) {
   }
 }
 
-function serveFile(res: ServerResponse, path: string, cache: string, extra: Record<string, string> = {}) {
-  const body = readFileSync(path);
+function serveFile(req: IncomingMessage, res: ServerResponse, path: string, cache: string, extra: Record<string, string> = {}) {
+  let body: Buffer;
+  try {
+    body = readFileSync(path);
+  } catch {
+    sendJson(res, 404, { error: "পাওয়া যায়নি" });
+    return;
+  }
   res.writeHead(200, {
     "content-type": MIME[extname(path).toLowerCase()] ?? "application/octet-stream",
+    "content-length": body.length,
     "x-content-type-options": "nosniff",
     "cache-control": cache,
     ...CORS_HEADERS,
     ...extra,
   });
-  res.end(body);
+  res.end(req.method === "HEAD" ? undefined : body);
 }
 
 const server = createServer((req, res) => {
+  // One malformed request must never take the whole game server down:
+  // GET /% used to throw in decodeURIComponent, uncaught, and kill the
+  // process for every player (anyone could do it with one curl).
+  try {
+    handleRequest(req, res);
+  } catch (e) {
+    console.error("request failed:", e);
+    if (!res.headersSent) sendJson(res, 500, { error: "সার্ভারে সমস্যা হলো — আবার চেষ্টা করো" });
+    else res.end();
+  }
+});
+
+function handleRequest(req: IncomingMessage, res: ServerResponse) {
   const url = new URL(req.url ?? "/", "http://localhost");
-  const path = decodeURIComponent(url.pathname);
+  let path: string;
+  try {
+    path = decodeURIComponent(url.pathname);
+  } catch {
+    sendJson(res, 400, { error: "ঠিকানাটা ঠিক নেই" });
+    return;
+  }
 
   if (req.method === "OPTIONS") {
     res.writeHead(204, CORS_HEADERS);
@@ -285,7 +362,7 @@ const server = createServer((req, res) => {
   if (path.startsWith("/blobs/")) {
     const file = blobPath(path.slice("/blobs/".length));
     if (file && existsSync(file)) {
-      serveFile(res, file, "public, max-age=31536000, immutable", {
+      serveFile(req, res, file, "public, max-age=31536000, immutable", {
         "content-security-policy": "sandbox",
       });
     } else {
@@ -296,19 +373,19 @@ const server = createServer((req, res) => {
   if (req.method === "GET" || req.method === "HEAD") {
     const relative = normalize(path).replace(/^(\.\.[/\\])+/, "");
     const file = join(PUBLIC_DIR, relative);
-    if (file.startsWith(PUBLIC_DIR) && existsSync(file) && statSync(file).isFile()) {
+    if ((file === PUBLIC_DIR || file.startsWith(PUBLIC_DIR + "/")) && existsSync(file) && statSync(file).isFile()) {
       const cache = relative.startsWith("/assets/")
         ? "public, max-age=31536000, immutable"
         : "no-cache";
-      serveFile(res, file, cache);
+      serveFile(req, res, file, cache);
       return;
     }
     // SPA fallback.
-    serveFile(res, join(PUBLIC_DIR, "index.html"), "no-cache");
+    serveFile(req, res, join(PUBLIC_DIR, "index.html"), "no-cache");
     return;
   }
   sendJson(res, 405, { error: "method not allowed" });
-});
+}
 
 const port = Number(process.env.PORT ?? 10000);
 server.listen(port, "0.0.0.0", () => {

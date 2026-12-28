@@ -52,7 +52,7 @@ if (dist) {
     throw new Error(`no index.html in ${dist}`);
   }
   for (const name of readdirSync(join(ROOT, "public"))) {
-    if (name === "icons" || name === "manifest.webmanifest") continue;
+    if (name === "icons" || name === "manifest.webmanifest" || name === "sw.js") continue;
     rmSync(join(ROOT, "public", name), { recursive: true, force: true });
   }
   // Only the client itself — never the build dir's data/manifest extras.

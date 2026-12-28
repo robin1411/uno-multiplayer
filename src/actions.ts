@@ -3,7 +3,7 @@
 // hand plus public table state.
 
 import { defineAction, z, type ActionsModule, type Ctx } from "./space-sdk-shim";
-import { and, desc, eq, gt, inArray, lt, ne } from "drizzle-orm";
+import { and, desc, eq, gt, inArray, like, lt, ne, or } from "drizzle-orm";
 import * as schema from "./schema";
 
 // ---------------------------------------------------------------- types
@@ -101,6 +101,10 @@ interface GameState {
     createdAt?: number;
   } | null;
   tournamentRecorded: boolean;
+  // Identity keys the host removed from this room. Without this a removed
+  // player just rejoined by code a second later (left flag cleared on
+  // join) and the kick did nothing.
+  removedKeys: string[];
 }
 
 const COLORS: Color[] = ["R", "Y", "G", "B"];
@@ -732,6 +736,7 @@ function newState(settings: Settings): GameState {
     chatSeq: 0,
     tournament: null,
     tournamentRecorded: false,
+    removedKeys: [],
   };
 }
 
@@ -749,9 +754,38 @@ async function loadRoom(ctx: Ctx, code: string): Promise<{ row: RoomRow; state: 
   const row = rows[0];
   if (!row) throw new Error("রুম পাওয়া যায়নি — কোডটা ঠিক আছে তো?");
   const state = JSON.parse(row.state) as GameState;
+  // A room saved by an older build may be missing whole fields this build
+  // reads unconditionally (spectators, log, settings…). Backfill every
+  // field with a safe default instead of throwing — a throw here surfaces
+  // as a dead room screen for whoever reopens that room.
+  state.phase ??= "lobby";
+  state.players = Array.isArray(state.players) ? state.players : [];
+  state.spectators = Array.isArray(state.spectators) ? state.spectators : [];
+  state.deck = Array.isArray(state.deck) ? state.deck : [];
+  state.discard = Array.isArray(state.discard) ? state.discard : [];
+  state.log = Array.isArray(state.log) ? state.log : [];
+  state.currentColor ??= "R";
+  state.turn = Number.isInteger(state.turn) ? state.turn : 0;
+  state.direction = state.direction === -1 ? -1 : 1;
+  state.pendingDraw = typeof state.pendingDraw === "number" ? state.pendingDraw : 0;
+  state.hasDrawn ??= false;
+  state.drawnCardId ??= null;
+  state.winnerSeat ??= null;
+  state.roundScore = typeof state.roundScore === "number" ? state.roundScore : 0;
+  state.round = typeof state.round === "number" ? state.round : 0;
+  state.turnDeadline ??= null;
+  state.eventSeq = typeof state.eventSeq === "number" ? state.eventSeq : 0;
+  state.lastEvent ??= null;
+  state.statsRecordedRound =
+    typeof state.statsRecordedRound === "number" ? state.statsRecordedRound : 0;
   // Rooms saved before newer house rules existed get sensible defaults.
   state.settings = Object.assign(
     {
+      cardsPerPlayer: 8,
+      maxPlayers: 4,
+      timerSec: 30,
+      stacking: true,
+      isPublic: false,
       drawUntilPlayable: false,
       unoPenalty: true,
       unoPenaltyOnce: true,
@@ -788,8 +822,14 @@ async function loadRoom(ctx: Ctx, code: string): Promise<{ row: RoomRow; state: 
   state.matchWinnerSeat ??= null;
   state.tournament ??= null;
   state.tournamentRecorded ??= false;
+  state.removedKeys = Array.isArray(state.removedKeys) ? state.removedKeys : [];
   state.chatSeq ??= state.eventSeq;
   for (const p of state.players) {
+    p.hand = Array.isArray(p.hand) ? p.hand : [];
+    p.isBot ??= false;
+    p.left ??= false;
+    p.score = typeof p.score === "number" ? p.score : 0;
+    p.wins = typeof p.wins === "number" ? p.wins : 0;
     p.unoArmed ??= false;
     p.unoSettled ??= false;
     p.avatarKey ??= null;
@@ -961,6 +1001,10 @@ const roomViewSchema = z.object({
       isTurn: z.boolean(),
       unoArmed: z.boolean(),
       level: z.number(),
+      // Friend system: opaque public handle + relation to the caller,
+      // so the lobby can offer "add friend" without exposing identity keys.
+      publicId: z.string().nullable(),
+      relation: z.enum(["me", "bot", "friend", "pending_out", "pending_in", "none"]),
     }),
   ),
   voice: z.array(z.object({ seat: z.number(), muted: z.boolean() })),
@@ -1078,6 +1122,14 @@ async function roomView(
   const levelByKey = new Map(
     statRows.map((r) => [r.identityKey, levelInfo(r.wins, r.games, r.points).level]),
   );
+  const profileRows = humanKeys.length
+    ? await db
+        .select()
+        .from(schema.playerProfiles)
+        .where(inArray(schema.playerProfiles.identityKey, humanKeys))
+    : [];
+  const publicIdByKey = new Map(profileRows.map((r) => [r.identityKey, r.publicId]));
+  const relationByKey = await relationsFor(ctx, me, humanKeys);
   // Presence only: ICE/offer traffic must never push a heartbeat out of
   // the window (that made connected players vanish from the voice bar).
   // 35s window survives background-tab timer throttling on phones.
@@ -1129,6 +1181,12 @@ async function roomView(
       isTurn: state.phase === "playing" && state.turn === seat,
       unoArmed: p.unoArmed ?? false,
       level: p.isBot ? 0 : (levelByKey.get(p.key) ?? 1),
+      publicId: p.isBot ? null : (publicIdByKey.get(p.key) ?? null),
+      relation: p.isBot
+        ? ("bot" as const)
+        : p.key === me
+          ? ("me" as const)
+          : (relationByKey.get(p.key) ?? ("none" as const)),
     })),
     voice: [...voiceBySeat.values()].sort((a, b) => a.seat - b.seat),
     tournament: state.tournament
@@ -1249,6 +1307,10 @@ function requireTurn(state: GameState, me: string): number {
   if (state.phase !== "playing") throw new Error("খেলা চলছে না");
   const seat = state.players.findIndex((p) => p.key === me);
   if (seat < 0) throw new Error("তুমি এই রুমের খেলোয়াড় না");
+  // A departed seat is bot-driven (bot room) or skipped (friend room);
+  // the human must rejoin first, or both would drive the same seat.
+  if (state.players[seat]?.left)
+    throw new Error("তুমি খেলা ছেড়ে গিয়েছিলে — আগে আবার খেলায় ফিরো");
   if (seat !== state.turn) throw new Error("এখন তোমার চাল না");
   return seat;
 }
@@ -1361,7 +1423,15 @@ async function loadTournament(
   const row = rows[0];
   if (!row) throw new Error("টুর্নামেন্ট পাওয়া যায়নি — কোডটা ঠিক আছে তো?");
   const t = JSON.parse(row.state) as TournamentState;
+  // Same legacy backfill as rooms: never throw on a missing field.
+  t.name ??= "টুর্নামেন্ট";
+  t.size = typeof t.size === "number" ? t.size : 4;
+  t.phase ??= "open";
+  t.entrants = Array.isArray(t.entrants) ? t.entrants : [];
+  t.matches = Array.isArray(t.matches) ? t.matches : [];
+  t.champion ??= null;
   t.lastBotAdvance ??= 0;
+  for (const e of t.entrants) e.avatarKey ??= null;
   return { row, t };
 }
 
@@ -1683,6 +1753,527 @@ async function advanceTournamentBots(ctx: Ctx, tRow: TournamentRow, t: Tournamen
   }
 }
 
+// ---------------------------------------------------------------- web push
+// Real Web Push (RFC 8291/8292) with WebCrypto only, so a friend invite
+// reaches the phone even when the game is fully closed. The VAPID
+// keypair is generated once and kept in server_config. Everything here
+// is best-effort: a failed push never fails the invite itself.
+
+// The server tsconfig has no DOM lib; these mirror the WebCrypto shapes.
+// Cast target for WebCrypto byte args (the DOM BufferSource name is
+// not in this tsconfig's lib, but Uint8Array is what we pass at runtime).
+type WebCryptoBytes = never;
+interface VapidPrivateJwk {
+  kty?: string;
+  crv?: string;
+  x?: string;
+  y?: string;
+  d?: string;
+}
+
+function b64urlEncode(bytes: Uint8Array): string {
+  let binary = "";
+  for (const b of bytes) binary += String.fromCharCode(b);
+  return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+
+function b64urlDecode(value: string): Uint8Array {
+  const padded = value.replace(/-/g, "+").replace(/_/g, "/");
+  const binary = atob(padded + "=".repeat((4 - (padded.length % 4)) % 4));
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+  return bytes;
+}
+
+function concatBytes(...parts: Uint8Array[]): Uint8Array {
+  const total = parts.reduce((n, p) => n + p.length, 0);
+  const out = new Uint8Array(total);
+  let offset = 0;
+  for (const part of parts) {
+    out.set(part, offset);
+    offset += part.length;
+  }
+  return out;
+}
+
+async function hmacSha256(key: Uint8Array, data: Uint8Array): Promise<Uint8Array> {
+  const cryptoKey = await crypto.subtle.importKey(
+    "raw",
+    key as WebCryptoBytes,
+    { name: "HMAC", hash: "SHA-256" },
+    false,
+    ["sign"],
+  );
+  return new Uint8Array(
+    await crypto.subtle.sign("HMAC", cryptoKey, data as WebCryptoBytes),
+  );
+}
+
+async function hkdfExpand(
+  prk: Uint8Array,
+  info: Uint8Array,
+  length: number,
+): Promise<Uint8Array> {
+  const out: Uint8Array[] = [];
+  let previous: Uint8Array = new Uint8Array(0);
+  let produced = 0;
+  for (let counter = 1; produced < length; counter++) {
+    previous = await hmacSha256(
+      prk,
+      concatBytes(previous, info, new Uint8Array([counter])),
+    );
+    out.push(previous);
+    produced += previous.length;
+  }
+  return concatBytes(...out).slice(0, length);
+}
+
+interface VapidKeys {
+  publicKey: string; // base64url raw uncompressed P-256 point
+  privateJwk: VapidPrivateJwk;
+}
+
+async function getVapidKeys(ctx: Ctx): Promise<VapidKeys> {
+  const db = ctx.db<typeof schema>();
+  const read = async (): Promise<VapidKeys | null> => {
+    const rows = await db
+      .select()
+      .from(schema.serverConfig)
+      .where(eq(schema.serverConfig.key, "vapid"))
+      .limit(1);
+    if (!rows[0]) return null;
+    try {
+      return JSON.parse(rows[0].value) as VapidKeys;
+    } catch {
+      return null;
+    }
+  };
+  const existing = await read();
+  if (existing) return existing;
+  const pair = await crypto.subtle.generateKey(
+    { name: "ECDSA", namedCurve: "P-256" },
+    true,
+    ["sign", "verify"],
+  );
+  const jwk = await crypto.subtle.exportKey("jwk", pair.privateKey);
+  const rawPublic = concatBytes(
+    new Uint8Array([4]),
+    b64urlDecode(jwk.x ?? ""),
+    b64urlDecode(jwk.y ?? ""),
+  );
+  const keys: VapidKeys = {
+    publicKey: b64urlEncode(rawPublic),
+    privateJwk: jwk as VapidPrivateJwk,
+  };
+  await db
+    .insert(schema.serverConfig)
+    .values({ key: "vapid", value: JSON.stringify(keys) })
+    .onConflictDoNothing();
+  return (await read()) ?? keys;
+}
+
+async function vapidAuthorization(
+  endpoint: string,
+  keys: VapidKeys,
+): Promise<string> {
+  const aud = new URL(endpoint).origin;
+  const header = b64urlEncode(
+    new TextEncoder().encode(JSON.stringify({ typ: "JWT", alg: "ES256" })),
+  );
+  const payload = b64urlEncode(
+    new TextEncoder().encode(
+      JSON.stringify({
+        aud,
+        exp: Math.floor(Date.now() / 1000) + 12 * 3600,
+        sub: "mailto:uno-multiplayer@example.com",
+      }),
+    ),
+  );
+  const signingInput = `${header}.${payload}`;
+  const privateKey = await crypto.subtle.importKey(
+    "jwk",
+    keys.privateJwk as never,
+    { name: "ECDSA", namedCurve: "P-256" },
+    false,
+    ["sign"],
+  );
+  const signature = new Uint8Array(
+    await crypto.subtle.sign(
+      { name: "ECDSA", hash: "SHA-256" },
+      privateKey,
+      new TextEncoder().encode(signingInput) as WebCryptoBytes,
+    ),
+  );
+  return `vapid t=${signingInput}.${b64urlEncode(signature)}, k=${keys.publicKey}`;
+}
+
+// RFC 8291 aes128gcm payload encryption for one subscription.
+async function encryptPushPayload(
+  subscription: { p256dh: string; auth: string },
+  plaintext: string,
+): Promise<Uint8Array> {
+  const clientPublic = b64urlDecode(subscription.p256dh);
+  const authSecret = b64urlDecode(subscription.auth);
+  const ephemeral = await crypto.subtle.generateKey(
+    { name: "ECDH", namedCurve: "P-256" },
+    true,
+    ["deriveBits"],
+  );
+  const serverPublic = new Uint8Array(
+    await crypto.subtle.exportKey("raw", ephemeral.publicKey),
+  );
+  const clientKey = await crypto.subtle.importKey(
+    "raw",
+    clientPublic as WebCryptoBytes,
+    { name: "ECDH", namedCurve: "P-256" },
+    false,
+    [],
+  );
+  const ecdhSecret = new Uint8Array(
+    await crypto.subtle.deriveBits(
+      { name: "ECDH", public: clientKey },
+      ephemeral.privateKey,
+      256,
+    ),
+  );
+  const encoder = new TextEncoder();
+  const prkKey = await hmacSha256(authSecret, ecdhSecret);
+  const keyInfo = concatBytes(
+    encoder.encode("WebPush: info\0"),
+    clientPublic,
+    serverPublic,
+  );
+  const ikm = await hkdfExpand(prkKey, keyInfo, 32);
+  const salt = crypto.getRandomValues(new Uint8Array(16));
+  const prk = await hmacSha256(salt, ikm);
+  const cek = await hkdfExpand(prk, encoder.encode("Content-Encoding: aes128gcm\0"), 16);
+  const nonce = await hkdfExpand(prk, encoder.encode("Content-Encoding: nonce\0"), 12);
+  const aesKey = await crypto.subtle.importKey(
+    "raw",
+    cek as WebCryptoBytes,
+    { name: "AES-GCM" },
+    false,
+    ["encrypt"],
+  );
+  const padded = concatBytes(encoder.encode(plaintext), new Uint8Array([2]));
+  const ciphertext = new Uint8Array(
+    await crypto.subtle.encrypt(
+      { name: "AES-GCM", iv: nonce as WebCryptoBytes },
+      aesKey,
+      padded as WebCryptoBytes,
+    ),
+  );
+  const recordSize = new Uint8Array(4);
+  new DataView(recordSize.buffer).setUint32(0, 4096);
+  return concatBytes(
+    salt,
+    recordSize,
+    new Uint8Array([serverPublic.length]),
+    serverPublic,
+    ciphertext,
+  );
+}
+
+// Push endpoints are caller-supplied URLs the server later POSTs to, so
+// only real browser push services over HTTPS are accepted — anything
+// else (internal addresses, arbitrary hosts) is refused, on save and
+// again on send.
+function isAllowedPushEndpoint(endpoint: string): boolean {
+  let url: URL;
+  try {
+    url = new URL(endpoint);
+  } catch {
+    return false;
+  }
+  if (url.protocol !== "https:") return false;
+  if (url.username || url.password) return false;
+  if (url.port && url.port !== "443") return false;
+  const host = url.hostname.toLowerCase();
+  return (
+    host === "fcm.googleapis.com" ||
+    host === "web.push.apple.com" ||
+    host.endsWith(".push.apple.com") ||
+    host.endsWith(".push.services.mozilla.com") ||
+    host.endsWith(".notify.windows.com")
+  );
+}
+
+async function sendPushToUser(
+  ctx: Ctx,
+  identityKey: string,
+  payload: { title: string; body: string; inviteId: number | null },
+): Promise<void> {
+  try {
+    const db = ctx.db<typeof schema>();
+    const subs = await db
+      .select()
+      .from(schema.pushSubscriptions)
+      .where(eq(schema.pushSubscriptions.identityKey, identityKey));
+    if (subs.length === 0) return;
+    const keys = await getVapidKeys(ctx);
+    const text = JSON.stringify(payload);
+    await Promise.all(
+      subs.map(async (sub) => {
+        if (!isAllowedPushEndpoint(sub.endpoint)) {
+          await db
+            .delete(schema.pushSubscriptions)
+            .where(eq(schema.pushSubscriptions.id, sub.id));
+          return;
+        }
+        try {
+          const body = await encryptPushPayload(sub, text);
+          const response = await fetch(sub.endpoint, {
+            method: "POST",
+            headers: {
+              Authorization: await vapidAuthorization(sub.endpoint, keys),
+              "Content-Encoding": "aes128gcm",
+              "Content-Type": "application/octet-stream",
+              TTL: "600",
+              Urgency: "high",
+            },
+            body: body as unknown as NonNullable<RequestInit["body"]>,
+            signal: AbortSignal.timeout(6000),
+            // Never follow a redirect off the allowlisted push host.
+            redirect: "manual",
+          });
+          if (response.status === 404 || response.status === 410) {
+            await db
+              .delete(schema.pushSubscriptions)
+              .where(eq(schema.pushSubscriptions.id, sub.id));
+          }
+        } catch {
+          /* dead endpoint or no egress — in-app banner still covers it */
+        }
+      }),
+    );
+  } catch {
+    /* push is best-effort */
+  }
+}
+
+// ---------------------------------------------------------------- friends
+
+type Relation = "friend" | "pending_out" | "pending_in" | "none";
+type ProfileRow = typeof schema.playerProfiles.$inferSelect;
+
+const friendPersonSchema = z.object({
+  publicId: z.string(),
+  name: z.string(),
+  avatar: z.string(),
+  avatarUrl: z.string().nullable(),
+  level: z.number(),
+  online: z.boolean(),
+  lastSeenAt: z.number(),
+});
+type FriendPerson = z.infer<typeof friendPersonSchema>;
+
+function makePublicId(): string {
+  const chars = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
+  let id = "P";
+  for (let i = 0; i < 9; i++) id += chars[Math.floor(Math.random() * chars.length)];
+  return id;
+}
+
+// Every player who opens the game (home poll, creating/joining a room)
+// gets a directory profile so friends can find them by name. Also the
+// presence heartbeat: lastSeenAt drives the online dot.
+async function upsertProfile(
+  ctx: Ctx,
+  me: string,
+  name: string,
+  avatar: string,
+  avatarKey: string | null,
+): Promise<ProfileRow> {
+  const db = ctx.db<typeof schema>();
+  const now = new Date();
+  const existing = await db
+    .select()
+    .from(schema.playerProfiles)
+    .where(eq(schema.playerProfiles.identityKey, me))
+    .limit(1);
+  const prev = existing[0];
+  if (prev) {
+    const updated = await db
+      .update(schema.playerProfiles)
+      // A null key means "this device does not carry the photo", not
+      // "delete it" — deleting goes through clearAvatar. Wiping here made
+      // the photo vanish from friend lists whenever another device (or a
+      // cleared browser) opened the game.
+      .set({ name, avatar, avatarKey: avatarKey ?? prev.avatarKey, lastSeenAt: now, updatedAt: now })
+      .where(eq(schema.playerProfiles.identityKey, me))
+      .returning();
+    return updated[0] ?? prev;
+  }
+  for (let attempt = 0; attempt < 8; attempt++) {
+    const inserted = await db
+      .insert(schema.playerProfiles)
+      .values({
+        identityKey: me,
+        publicId: makePublicId(),
+        name,
+        avatar,
+        avatarKey,
+        lastSeenAt: now,
+        createdAt: now,
+        updatedAt: now,
+      })
+      .onConflictDoNothing()
+      .returning();
+    if (inserted[0]) return inserted[0];
+    // Lost a race with ourselves (same identity) — read the winner back.
+    const again = await db
+      .select()
+      .from(schema.playerProfiles)
+      .where(eq(schema.playerProfiles.identityKey, me))
+      .limit(1);
+    if (again[0]) return again[0];
+  }
+  throw new Error("প্রোফাইল তৈরি করা গেল না, আবার চেষ্টা করো");
+}
+
+async function profileByPublicId(ctx: Ctx, publicId: string): Promise<ProfileRow> {
+  const db = ctx.db<typeof schema>();
+  const rows = await db
+    .select()
+    .from(schema.playerProfiles)
+    .where(eq(schema.playerProfiles.publicId, publicId))
+    .limit(1);
+  const row = rows[0];
+  if (!row) throw new Error("এই খেলোয়াড়কে পাওয়া গেল না");
+  return row;
+}
+
+// Relation of each key to `me`, in one query over my friendship rows.
+async function relationsFor(
+  ctx: Ctx,
+  me: string,
+  keys: string[],
+): Promise<Map<string, Relation>> {
+  const map = new Map<string, Relation>();
+  const others = keys.filter((k) => k !== me);
+  if (others.length === 0) return map;
+  const db = ctx.db<typeof schema>();
+  const rows = await db
+    .select()
+    .from(schema.friendships)
+    .where(
+      or(
+        and(
+          eq(schema.friendships.requesterKey, me),
+          inArray(schema.friendships.addresseeKey, others),
+        ),
+        and(
+          eq(schema.friendships.addresseeKey, me),
+          inArray(schema.friendships.requesterKey, others),
+        ),
+      ),
+    );
+  for (const r of rows) {
+    const other = r.requesterKey === me ? r.addresseeKey : r.requesterKey;
+    map.set(
+      other,
+      r.status === "accepted"
+        ? "friend"
+        : r.requesterKey === me
+          ? "pending_out"
+          : "pending_in",
+    );
+  }
+  return map;
+}
+
+async function friendPeople(
+  ctx: Ctx,
+  profiles: ProfileRow[],
+): Promise<FriendPerson[]> {
+  if (profiles.length === 0) return [];
+  const db = ctx.db<typeof schema>();
+  const urls = await avatarUrls(ctx, profiles.map((p) => p.avatarKey));
+  const stats = await db
+    .select()
+    .from(schema.playerStats)
+    .where(
+      inArray(
+        schema.playerStats.identityKey,
+        profiles.map((p) => p.identityKey),
+      ),
+    );
+  const levelByKey = new Map(
+    stats.map((s) => [s.identityKey, levelInfo(s.wins, s.games, s.points).level]),
+  );
+  const now = Date.now();
+  return profiles.map((p) => ({
+    publicId: p.publicId,
+    name: p.name,
+    avatar: p.avatar,
+    avatarUrl: p.avatarKey ? (urls.get(p.avatarKey) ?? null) : null,
+    level: levelByKey.get(p.identityKey) ?? 1,
+    online: now - p.lastSeenAt.getTime() < 45_000,
+    lastSeenAt: p.lastSeenAt.getTime(),
+  }));
+}
+
+// Shared by joinRoom and accepting a friend invite (which joins the
+// invited room directly — the friend never types a code).
+async function joinRoomInternal(
+  ctx: Ctx,
+  me: string,
+  code: string,
+  name: string,
+  avatar: string,
+  avatarKey: string | null | undefined,
+  asGuest: boolean,
+): Promise<{ code: string; room: RoomView }> {
+  const { row, state } = await loadRoom(ctx, code);
+  if (state.removedKeys.includes(me))
+    throw new Error("হোস্ট তোমাকে এই রুম থেকে সরিয়ে দিয়েছে — এই রুমে আর ঢোকা যাবে না");
+  const photoKey = await validAvatarKey(ctx, avatarKey);
+  const profile = await upsertProfile(ctx, me, name, avatar, photoKey);
+  // A device that does not carry the photo key locally must not wipe the
+  // photo everyone else already sees.
+  const effectivePhotoKey = photoKey ?? profile.avatarKey ?? null;
+  const existing = state.players.find((p) => p.key === me);
+  if (existing) {
+    existing.name = name;
+    existing.avatar = avatar;
+    existing.avatarKey = effectivePhotoKey;
+    existing.left = false;
+  } else if (
+    !asGuest &&
+    state.phase !== "playing" &&
+    state.players.length < state.settings.maxPlayers
+  ) {
+    state.spectators = state.spectators.filter((s) => s.key !== me);
+    state.players.push({
+      key: me,
+      name,
+      avatar,
+      avatarKey: effectivePhotoKey,
+      isBot: false,
+      left: false,
+      hand: [],
+      score: 0,
+      wins: 0,
+      unoArmed: false,
+      unoSettled: false,
+    });
+    emit(state, "join", `${name} রুমে ঢুকল`, state.players.length - 1, null);
+  } else {
+    const spec = state.spectators.find((s) => s.key === me);
+    if (spec) {
+      spec.name = name;
+      spec.avatar = avatar;
+      spec.avatarKey = effectivePhotoKey;
+    } else {
+      if (state.spectators.length >= 20)
+        throw new Error("দর্শক ভরে গেছে — একটু পরে আবার চেষ্টা করো");
+      state.spectators.push({ key: me, name, avatar, avatarKey: effectivePhotoKey });
+    }
+  }
+  await saveRoom(ctx, row, state);
+  return { code: row.code, room: await roomView(ctx, row, state, me) };
+}
+
 // ---------------------------------------------------------------- actions
 
 export const Actions = {
@@ -1712,6 +2303,8 @@ export const Actions = {
           games: z.number(),
           points: z.number(),
           level: z.number(),
+          publicId: z.string().nullable(),
+          relation: z.enum(["me", "friend", "pending_out", "pending_in", "none"]),
         }),
       ),
       me: z.object({
@@ -1750,22 +2343,28 @@ export const Actions = {
         } catch {
           continue;
         }
+        // One legacy/corrupt room row must never take the whole lobby
+        // down (it did: missing players/settings threw here and the home
+        // screen lost rooms, leaderboard and profile together).
+        if (!Array.isArray(state.players) || !state.settings) continue;
+        const maxPlayers = typeof state.settings.maxPlayers === "number" ? state.settings.maxPlayers : 4;
         const mine = state.players.some((p) => p.key === me) || row.hostKey === me;
-        const joinable = state.phase !== "playing" && state.players.length < state.settings.maxPlayers;
+        const joinable = state.phase !== "playing" && state.players.length < maxPlayers;
         if (!mine && !(state.settings.isPublic && joinable)) continue;
         const host = state.players.find((p) => p.key === row.hostKey);
         rooms.push({
           code: row.code,
           hostName: host?.name ?? "—",
           playerCount: state.players.length,
-          maxPlayers: state.settings.maxPlayers,
-          phase: state.phase,
-          isPublic: state.settings.isPublic,
-          cardsPerPlayer: state.settings.cardsPerPlayer,
+          maxPlayers,
+          phase: state.phase ?? "lobby",
+          isPublic: !!state.settings.isPublic,
+          cardsPerPlayer: typeof state.settings.cardsPerPlayer === "number" ? state.settings.cardsPerPlayer : 8,
           mine,
           updatedAt: row.updatedAt.getTime(),
         });
-        if (rooms.length >= 30) break;
+        // Only the 5 most recently updated rooms (rows are newest-first).
+        if (rooms.length >= 5) break;
       }
       const stats = await db
         .select()
@@ -1800,20 +2399,40 @@ export const Actions = {
         } catch {
           continue;
         }
+        if (!Array.isArray(ts.entrants)) continue;
         const mine = ts.entrants.some((e) => e.key === me) || t.hostKey === me;
         if (!mine && ts.phase !== "open") continue;
         tournaments.push({
           code: t.code,
-          name: ts.name,
-          size: ts.size,
-          phase: ts.phase,
+          name: ts.name ?? "টুর্নামেন্ট",
+          size: typeof ts.size === "number" ? ts.size : 4,
+          phase: ts.phase ?? "open",
           entrantCount: ts.entrants.length,
           mine,
           championName:
-            ts.champion !== null ? (ts.entrants[ts.champion]?.name ?? null) : null,
+            ts.champion !== null && ts.champion !== undefined
+              ? (ts.entrants[ts.champion]?.name ?? null)
+              : null,
         });
         if (tournaments.length >= 10) break;
       }
+      const lbProfiles = stats.length
+        ? await db
+            .select()
+            .from(schema.playerProfiles)
+            .where(
+              inArray(
+                schema.playerProfiles.identityKey,
+                stats.map((s) => s.identityKey),
+              ),
+            )
+        : [];
+      const lbPublicId = new Map(lbProfiles.map((p) => [p.identityKey, p.publicId]));
+      const lbRelations = await relationsFor(
+        ctx,
+        me,
+        stats.map((s) => s.identityKey),
+      );
       return {
         rooms,
         leaderboard: stats.map((s) => ({
@@ -1824,6 +2443,11 @@ export const Actions = {
           games: s.games,
           points: s.points,
           level: levelInfo(s.wins, s.games, s.points).level,
+          publicId: lbPublicId.get(s.identityKey) ?? null,
+          relation:
+            s.identityKey === me
+              ? ("me" as const)
+              : (lbRelations.get(s.identityKey) ?? ("none" as const)),
         })),
         me: {
           wins: myStats?.wins ?? 0,
@@ -1870,12 +2494,14 @@ export const Actions = {
         .delete(schema.tournaments)
         .where(lt(schema.tournaments.updatedAt, cutoff));
 
+      const photoKey = await validAvatarKey(ctx, args.avatarKey);
+      const profile = await upsertProfile(ctx, me, args.name, args.avatar, photoKey);
       const state = newState(args.settings);
       state.players.push({
         key: me,
         name: args.name,
         avatar: args.avatar,
-        avatarKey: await validAvatarKey(ctx, args.avatarKey),
+        avatarKey: photoKey ?? profile.avatarKey ?? null,
         isBot: false,
         left: false,
         hand: [],
@@ -1922,48 +2548,15 @@ export const Actions = {
     response: z.object({ code: z.string(), room: roomViewSchema }),
     async handler(ctx, args) {
       const me = identityKey(ctx, args.clientKey);
-      const { row, state } = await loadRoom(ctx, args.code);
-      const photoKey = await validAvatarKey(ctx, args.avatarKey);
-      const existing = state.players.find((p) => p.key === me);
-      if (existing) {
-        existing.name = args.name;
-        existing.avatar = args.avatar;
-        existing.avatarKey = photoKey;
-        existing.left = false;
-      } else if (
-        !args.asGuest &&
-        state.phase !== "playing" &&
-        state.players.length < state.settings.maxPlayers
-      ) {
-        state.spectators = state.spectators.filter((s) => s.key !== me);
-        state.players.push({
-          key: me,
-          name: args.name,
-          avatar: args.avatar,
-          avatarKey: photoKey,
-          isBot: false,
-          left: false,
-          hand: [],
-          score: 0,
-          wins: 0,
-          unoArmed: false,
-          unoSettled: false,
-        });
-        emit(state, "join", `${args.name} রুমে ঢুকল`, state.players.length - 1, null);
-      } else {
-        const spec = state.spectators.find((s) => s.key === me);
-        if (spec) {
-          spec.name = args.name;
-          spec.avatar = args.avatar;
-          spec.avatarKey = photoKey;
-        } else {
-          if (state.spectators.length >= 20)
-            throw new Error("দর্শক ভরে গেছে — একটু পরে আবার চেষ্টা করো");
-          state.spectators.push({ key: me, name: args.name, avatar: args.avatar, avatarKey: photoKey });
-        }
-      }
-      await saveRoom(ctx, row, state);
-      return { code: row.code, room: await roomView(ctx, row, state, me) };
+      return joinRoomInternal(
+        ctx,
+        me,
+        args.code,
+        args.name,
+        args.avatar,
+        args.avatarKey,
+        args.asGuest,
+      );
     },
   }),
 
@@ -2028,6 +2621,8 @@ export const Actions = {
       const target = state.players[args.seat];
       if (!target) throw new Error("এই সিটে কেউ নেই");
       if (target.key === me) throw new Error("নিজেকে সরানো যাবে না");
+      if (!target.isBot && !state.removedKeys.includes(target.key))
+        state.removedKeys.push(target.key);
       if (state.phase === "playing") {
         target.left = true;
         emit(
@@ -2086,6 +2681,8 @@ export const Actions = {
       const seat = state.players.findIndex((p) => p.key === me);
       if (seat < 0) throw new Error("তুমি এই রুমের খেলোয়াড় না");
       const player = state.players[seat] as Player;
+      if (player.left)
+        throw new Error("তুমি খেলা ছেড়ে গিয়েছিলে — আগে আবার খেলায় ফিরো");
       const card = player.hand.find((c) => c.id === args.cardId);
       if (!card) throw new Error("এই কার্ড তোমার হাতে নেই");
       if (seat !== state.turn) throw new Error("এখন তোমার চাল না — শুধু যার পালা সেই খেলবে");
@@ -2163,6 +2760,8 @@ export const Actions = {
       const player = seat >= 0 ? state.players[seat] : undefined;
       if (!player) throw new Error("তুমি এই রুমের খেলোয়াড় না");
       if (state.phase !== "playing") throw new Error("খেলা চলছে না");
+      if (player.left)
+        throw new Error("তুমি খেলা ছেড়ে গিয়েছিলে — আগে আবার খেলায় ফিরো");
       if (player.hand.length !== 2)
         throw new Error(`UNO বাটন শুধু ২ কার্ড বাকি থাকলে চাপা যায় — তোমার হাতে এখন ${player.hand.length} কার্ড`);
       // Once-only rule on and already settled this round: no call needed
@@ -2405,6 +3004,12 @@ export const Actions = {
       const key = `avatars/${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}.${ext}`;
       await ctx.blobs.put(key, bytes, { contentType: args.mimeType });
       const avatarUrl = await ctx.blobs.getUrl(key);
+      // Keep the friend-directory photo in step right away.
+      const db0 = ctx.db<typeof schema>();
+      await db0
+        .update(schema.playerProfiles)
+        .set({ avatarKey: key, updatedAt: new Date() })
+        .where(eq(schema.playerProfiles.identityKey, me));
       let room: RoomView | null = null;
       if (args.code) {
         const loaded = await loadRoom(ctx, args.code);
@@ -2432,6 +3037,17 @@ export const Actions = {
     response: z.object({ room: roomViewSchema.nullable() }),
     async handler(ctx, args) {
       const me = identityKey(ctx, args.clientKey);
+      // Clearing must reach the friend directory and leaderboard too,
+      // not only this device's local copy.
+      const db = ctx.db<typeof schema>();
+      await db
+        .update(schema.playerProfiles)
+        .set({ avatarKey: null, updatedAt: new Date() })
+        .where(eq(schema.playerProfiles.identityKey, me));
+      await db
+        .update(schema.playerStats)
+        .set({ avatarKey: null, updatedAt: new Date() })
+        .where(eq(schema.playerStats.identityKey, me));
       let room: RoomView | null = null;
       if (args.code) {
         const loaded = await loadRoom(ctx, args.code);
@@ -2834,6 +3450,537 @@ export const Actions = {
             payload: r.payload,
           })),
       };
+    },
+  }),
+  // ------------------------------------------------------------ friends
+
+  getPushConfig: defineAction({
+    description: "Returns the VAPID public key the client needs to subscribe to Web Push invite notifications.",
+    request: z.object({ clientKey }),
+    response: z.object({ vapidPublicKey: z.string() }),
+    async handler(ctx) {
+      const keys = await getVapidKeys(ctx);
+      return { vapidPublicKey: keys.publicKey };
+    },
+  }),
+
+  savePushSubscription: defineAction({
+    description: "Saves this device's Web Push subscription so friend invites notify the phone even when the game is closed.",
+    request: z.object({
+      clientKey,
+      endpoint: z.string().url().max(600),
+      p256dh: z.string().min(20).max(200),
+      auth: z.string().min(8).max(100),
+    }),
+    response: z.object({ ok: z.boolean() }),
+    async handler(ctx, args) {
+      const me = identityKey(ctx, args.clientKey);
+      if (!isAllowedPushEndpoint(args.endpoint))
+        throw new Error("এই ডিভাইসে নোটিফিকেশন চালু করা গেল না");
+      const db = ctx.db<typeof schema>();
+      const existing = await db
+        .select()
+        .from(schema.pushSubscriptions)
+        .where(eq(schema.pushSubscriptions.endpoint, args.endpoint))
+        .limit(1);
+      if (existing[0]) {
+        await db
+          .update(schema.pushSubscriptions)
+          .set({
+            identityKey: me,
+            p256dh: args.p256dh,
+            auth: args.auth,
+            updatedAt: new Date(),
+          })
+          .where(eq(schema.pushSubscriptions.id, existing[0].id));
+      } else {
+        await db.insert(schema.pushSubscriptions).values({
+          identityKey: me,
+          endpoint: args.endpoint,
+          p256dh: args.p256dh,
+          auth: args.auth,
+        });
+      }
+      return { ok: true };
+    },
+  }),
+
+  removePushSubscription: defineAction({
+    description: "Removes this device's Web Push subscription.",
+    request: z.object({ clientKey, endpoint: z.string().url().max(600) }),
+    response: z.object({ ok: z.boolean() }),
+    async handler(ctx, args) {
+      const me = identityKey(ctx, args.clientKey);
+      const db = ctx.db<typeof schema>();
+      await db
+        .delete(schema.pushSubscriptions)
+        .where(
+          and(
+            eq(schema.pushSubscriptions.identityKey, me),
+            eq(schema.pushSubscriptions.endpoint, args.endpoint),
+          ),
+        );
+      return { ok: true };
+    },
+  }),
+
+  getFriends: defineAction({
+    description:
+      "Registers/refreshes the caller's player profile (presence heartbeat) and returns friends, incoming/outgoing friend requests, and pending game invites.",
+    request: z.object({
+      clientKey,
+      name: nameInput,
+      avatar: avatarInput,
+      avatarKey: avatarKeyInput,
+    }),
+    response: z.object({
+      myPublicId: z.string(),
+      friends: z.array(friendPersonSchema),
+      incomingRequests: z.array(friendPersonSchema),
+      outgoingRequests: z.array(friendPersonSchema),
+      invites: z.array(
+        z.object({
+          id: z.number(),
+          from: friendPersonSchema,
+          playerCount: z.number(),
+          maxPlayers: z.number(),
+          phase: z.string(),
+          expiresAt: z.number(),
+        }),
+      ),
+    }),
+    async handler(ctx, args) {
+      const me = identityKey(ctx, args.clientKey);
+      const db = ctx.db<typeof schema>();
+      const myProfile = await upsertProfile(
+        ctx,
+        me,
+        args.name,
+        args.avatar,
+        await validAvatarKey(ctx, args.avatarKey),
+      );
+      const rows = await db
+        .select()
+        .from(schema.friendships)
+        .where(
+          or(
+            eq(schema.friendships.requesterKey, me),
+            eq(schema.friendships.addresseeKey, me),
+          ),
+        )
+        .orderBy(desc(schema.friendships.updatedAt));
+      const otherKeys = [
+        ...new Set(
+          rows.map((r) => (r.requesterKey === me ? r.addresseeKey : r.requesterKey)),
+        ),
+      ];
+      const profiles = otherKeys.length
+        ? await db
+            .select()
+            .from(schema.playerProfiles)
+            .where(inArray(schema.playerProfiles.identityKey, otherKeys))
+        : [];
+      const profileByKey = new Map(profiles.map((p) => [p.identityKey, p]));
+      const pick = (pred: (r: (typeof rows)[number]) => boolean) =>
+        rows
+          .filter(pred)
+          .map((r) =>
+            profileByKey.get(r.requesterKey === me ? r.addresseeKey : r.requesterKey),
+          )
+          .filter((p): p is ProfileRow => !!p);
+      const friends = await friendPeople(ctx, pick((r) => r.status === "accepted"));
+      friends.sort(
+        (a, b) =>
+          Number(b.online) - Number(a.online) || b.lastSeenAt - a.lastSeenAt,
+      );
+      const incomingRequests = await friendPeople(
+        ctx,
+        pick((r) => r.status === "pending" && r.addresseeKey === me),
+      );
+      const outgoingRequests = await friendPeople(
+        ctx,
+        pick((r) => r.status === "pending" && r.requesterKey === me),
+      );
+
+      // Pending game invites for me; expired ones are cleaned up here.
+      const now = new Date();
+      await db
+        .delete(schema.gameInvites)
+        .where(
+          and(
+            eq(schema.gameInvites.status, "pending"),
+            lt(schema.gameInvites.expiresAt, now),
+          ),
+        );
+      const inviteRows = await db
+        .select()
+        .from(schema.gameInvites)
+        .where(
+          and(
+            eq(schema.gameInvites.toKey, me),
+            eq(schema.gameInvites.status, "pending"),
+            gt(schema.gameInvites.expiresAt, now),
+          ),
+        )
+        .orderBy(desc(schema.gameInvites.createdAt))
+        .limit(10);
+      const invites = [];
+      for (const inv of inviteRows) {
+        let roomInfo: { playerCount: number; maxPlayers: number; phase: string };
+        try {
+          const { state } = await loadRoom(ctx, inv.roomCode);
+          if (state.players.some((p) => p.key === me)) continue;
+          // Stale invites that can no longer seat the friend (tournament
+          // room, full lobby, removed from that room) never pop up.
+          if (state.tournament) continue;
+          if (state.removedKeys.includes(me)) continue;
+          if (state.phase !== "playing" && state.players.length >= state.settings.maxPlayers)
+            continue;
+          roomInfo = {
+            playerCount: state.players.length,
+            maxPlayers: state.settings.maxPlayers,
+            phase: state.phase,
+          };
+        } catch {
+          continue; // room is gone; invite is useless
+        }
+        const fromProfiles = await db
+          .select()
+          .from(schema.playerProfiles)
+          .where(eq(schema.playerProfiles.identityKey, inv.fromKey))
+          .limit(1);
+        const fromProfile = fromProfiles[0];
+        if (!fromProfile) continue;
+        const [from] = await friendPeople(ctx, [fromProfile]);
+        if (!from) continue;
+        invites.push({
+          id: inv.id,
+          from,
+          ...roomInfo,
+          expiresAt: inv.expiresAt.getTime(),
+        });
+      }
+      return {
+        myPublicId: myProfile.publicId,
+        friends,
+        incomingRequests,
+        outgoingRequests,
+        invites,
+      };
+    },
+  }),
+
+  searchPlayers: defineAction({
+    description: "Searches players by name to add as friends, with each result's relation to the caller.",
+    request: z.object({ clientKey, query: z.string().trim().min(1).max(24) }),
+    response: z.object({
+      results: z.array(
+        friendPersonSchema.extend({
+          relation: z.enum(["friend", "pending_out", "pending_in", "none"]),
+        }),
+      ),
+    }),
+    async handler(ctx, args) {
+      const me = identityKey(ctx, args.clientKey);
+      const db = ctx.db<typeof schema>();
+      // LIKE wildcards in the query would match everyone; SQLite has no
+      // default ESCAPE here, so strip them instead of escaping.
+      const escaped = args.query.replace(/[%_\\]/g, "");
+      if (!escaped) return { results: [] };
+      const profiles = await db
+        .select()
+        .from(schema.playerProfiles)
+        .where(
+          and(
+            ne(schema.playerProfiles.identityKey, me),
+            like(schema.playerProfiles.name, `%${escaped}%`),
+          ),
+        )
+        .orderBy(desc(schema.playerProfiles.lastSeenAt))
+        .limit(10);
+      const people = await friendPeople(ctx, profiles);
+      const relations = await relationsFor(
+        ctx,
+        me,
+        profiles.map((p) => p.identityKey),
+      );
+      return {
+        results: people.map((person, i) => ({
+          ...person,
+          relation: relations.get(profiles[i]?.identityKey ?? "") ?? ("none" as const),
+        })),
+      };
+    },
+  }),
+
+  sendFriendRequest: defineAction({
+    description:
+      "Sends a friend request to a player by public id; if they already requested the caller, accepts theirs instead.",
+    request: z.object({ clientKey, publicId: z.string().min(4).max(20) }),
+    response: z.object({
+      status: z.enum(["pending", "accepted"]),
+    }),
+    async handler(ctx, args) {
+      const me = identityKey(ctx, args.clientKey);
+      const target = await profileByPublicId(ctx, args.publicId);
+      if (target.identityKey === me) throw new Error("নিজেকেই বন্ধু করা যাবে না");
+      const db = ctx.db<typeof schema>();
+      const existing = await db
+        .select()
+        .from(schema.friendships)
+        .where(
+          or(
+            and(
+              eq(schema.friendships.requesterKey, me),
+              eq(schema.friendships.addresseeKey, target.identityKey),
+            ),
+            and(
+              eq(schema.friendships.requesterKey, target.identityKey),
+              eq(schema.friendships.addresseeKey, me),
+            ),
+          ),
+        )
+        .limit(1);
+      const row = existing[0];
+      if (row) {
+        if (row.status === "accepted") return { status: "accepted" as const };
+        if (row.addresseeKey === me) {
+          // They asked first — sending back means yes.
+          await db
+            .update(schema.friendships)
+            .set({ status: "accepted", updatedAt: new Date() })
+            .where(eq(schema.friendships.id, row.id));
+          ctx.invalidateQueries();
+          return { status: "accepted" as const };
+        }
+        return { status: "pending" as const };
+      }
+      await db.insert(schema.friendships).values({
+        requesterKey: me,
+        addresseeKey: target.identityKey,
+        status: "pending",
+      });
+      ctx.invalidateQueries();
+      const myProfiles = await db
+        .select()
+        .from(schema.playerProfiles)
+        .where(eq(schema.playerProfiles.identityKey, me))
+        .limit(1);
+      await sendPushToUser(ctx, target.identityKey, {
+        title: "UNO Multiplayer",
+        body: `${myProfiles[0]?.name ?? "একজন খেলোয়াড়"} তোমাকে বন্ধু যোগ করতে চায়`,
+        inviteId: null,
+      });
+      return { status: "pending" as const };
+    },
+  }),
+
+  respondFriendRequest: defineAction({
+    description: "Accepts or declines an incoming friend request.",
+    request: z.object({
+      clientKey,
+      publicId: z.string().min(4).max(20),
+      accept: z.boolean(),
+    }),
+    response: z.object({ ok: z.boolean() }),
+    async handler(ctx, args) {
+      const me = identityKey(ctx, args.clientKey);
+      const target = await profileByPublicId(ctx, args.publicId);
+      const db = ctx.db<typeof schema>();
+      const rows = await db
+        .select()
+        .from(schema.friendships)
+        .where(
+          and(
+            eq(schema.friendships.requesterKey, target.identityKey),
+            eq(schema.friendships.addresseeKey, me),
+            eq(schema.friendships.status, "pending"),
+          ),
+        )
+        .limit(1);
+      const row = rows[0];
+      if (!row) throw new Error("এই অনুরোধটা আর নেই");
+      if (args.accept) {
+        await db
+          .update(schema.friendships)
+          .set({ status: "accepted", updatedAt: new Date() })
+          .where(eq(schema.friendships.id, row.id));
+      } else {
+        await db.delete(schema.friendships).where(eq(schema.friendships.id, row.id));
+      }
+      ctx.invalidateQueries();
+      return { ok: true };
+    },
+  }),
+
+  removeFriend: defineAction({
+    description: "Removes a friend, or cancels a pending friend request in either direction.",
+    request: z.object({ clientKey, publicId: z.string().min(4).max(20) }),
+    response: z.object({ ok: z.boolean() }),
+    async handler(ctx, args) {
+      const me = identityKey(ctx, args.clientKey);
+      const target = await profileByPublicId(ctx, args.publicId);
+      const db = ctx.db<typeof schema>();
+      await db
+        .delete(schema.friendships)
+        .where(
+          or(
+            and(
+              eq(schema.friendships.requesterKey, me),
+              eq(schema.friendships.addresseeKey, target.identityKey),
+            ),
+            and(
+              eq(schema.friendships.requesterKey, target.identityKey),
+              eq(schema.friendships.addresseeKey, me),
+            ),
+          ),
+        );
+      ctx.invalidateQueries();
+      return { ok: true };
+    },
+  }),
+
+  inviteFriend: defineAction({
+    description:
+      "Invites an accepted friend into a room the caller is in. The friend gets a join prompt and enters without typing any room code.",
+    request: z.object({
+      clientKey,
+      publicId: z.string().min(4).max(20),
+      code: codeInput,
+    }),
+    response: z.object({ ok: z.boolean() }),
+    async handler(ctx, args) {
+      const me = identityKey(ctx, args.clientKey);
+      const target = await profileByPublicId(ctx, args.publicId);
+      const relations = await relationsFor(ctx, me, [target.identityKey]);
+      if (relations.get(target.identityKey) !== "friend")
+        throw new Error("শুধু বন্ধুকেই খেলায় ডাকা যাবে — আগে বন্ধু যোগ করো");
+      const { row, state } = await loadRoom(ctx, args.code);
+      if (!state.players.some((p) => p.key === me))
+        throw new Error("তুমি এই রুমে নেই — আগে রুমে ঢোকো");
+      if (state.tournament)
+        throw new Error("টুর্নামেন্ট ম্যাচে বন্ধু ডাকা যাবে না");
+      if (state.removedKeys.includes(target.identityKey))
+        throw new Error(`${target.name}-কে এই রুম থেকে সরিয়ে দেওয়া হয়েছে`);
+      if (state.players.some((p) => p.key === target.identityKey))
+        throw new Error(`${target.name} ইতিমধ্যে এই রুমেই আছে`);
+      // Mid-game invites land as spectator (the banner says so); a full
+      // lobby has no seat to offer, so refuse instead of silently
+      // seating the friend as a spectator.
+      if (state.phase !== "playing" && state.players.length >= state.settings.maxPlayers)
+        throw new Error("রুম ভরে গেছে — সিট খালি হলে আবার ডাকো");
+      const db = ctx.db<typeof schema>();
+      const expiresAt = new Date(Date.now() + 10 * 60 * 1000);
+      const existing = await db
+        .select()
+        .from(schema.gameInvites)
+        .where(
+          and(
+            eq(schema.gameInvites.fromKey, me),
+            eq(schema.gameInvites.toKey, target.identityKey),
+            eq(schema.gameInvites.roomCode, row.code),
+            eq(schema.gameInvites.status, "pending"),
+          ),
+        )
+        .limit(1);
+      let inviteId: number | null = null;
+      if (existing[0]) {
+        inviteId = existing[0].id;
+        await db
+          .update(schema.gameInvites)
+          .set({ expiresAt })
+          .where(eq(schema.gameInvites.id, existing[0].id));
+      } else {
+        const inserted = await db
+          .insert(schema.gameInvites)
+          .values({
+            fromKey: me,
+            toKey: target.identityKey,
+            roomCode: row.code,
+            status: "pending",
+            expiresAt,
+          })
+          .returning();
+        inviteId = inserted[0]?.id ?? null;
+      }
+      ctx.invalidateQueries();
+      // Phone notification even with the game closed; tapping it joins.
+      const myProfiles = await db
+        .select()
+        .from(schema.playerProfiles)
+        .where(eq(schema.playerProfiles.identityKey, me))
+        .limit(1);
+      const myName = myProfiles[0]?.name ?? "বন্ধু";
+      await sendPushToUser(ctx, target.identityKey, {
+        title: "UNO Multiplayer",
+        body: `${myName} তোমাকে খেলায় ডাকছে — চাপ দিলেই রুমে ঢুকে যাবে`,
+        inviteId,
+      });
+      return { ok: true };
+    },
+  }),
+
+  respondInvite: defineAction({
+    description:
+      "Accepts a friend's game invite (joining their room directly, no code needed) or declines it.",
+    request: z.object({
+      clientKey,
+      inviteId: z.number().int().positive(),
+      accept: z.boolean(),
+      name: nameInput,
+      avatar: avatarInput,
+      avatarKey: avatarKeyInput,
+    }),
+    response: z.object({
+      code: z.string().nullable(),
+      room: roomViewSchema.nullable(),
+    }),
+    async handler(ctx, args) {
+      const me = identityKey(ctx, args.clientKey);
+      const db = ctx.db<typeof schema>();
+      const rows = await db
+        .select()
+        .from(schema.gameInvites)
+        .where(
+          and(
+            eq(schema.gameInvites.id, args.inviteId),
+            eq(schema.gameInvites.toKey, me),
+            eq(schema.gameInvites.status, "pending"),
+          ),
+        )
+        .limit(1);
+      const inv = rows[0];
+      if (!inv) throw new Error("এই আমন্ত্রণটা আর নেই");
+      if (inv.expiresAt.getTime() < Date.now()) {
+        await db.delete(schema.gameInvites).where(eq(schema.gameInvites.id, inv.id));
+        throw new Error("আমন্ত্রণের সময় শেষ — বন্ধুকে আবার ডাকতে বলো");
+      }
+      if (!args.accept) {
+        await db
+          .update(schema.gameInvites)
+          .set({ status: "declined" })
+          .where(eq(schema.gameInvites.id, inv.id));
+        ctx.invalidateQueries();
+        return { code: null, room: null };
+      }
+      // Join first, mark accepted after: marking first consumed the
+      // invite even when the join then failed (room gone/full), leaving
+      // the friend with an error and no invite to retry.
+      const joined = await joinRoomInternal(
+        ctx,
+        me,
+        inv.roomCode,
+        args.name,
+        args.avatar,
+        args.avatarKey,
+        false,
+      );
+      await db
+        .update(schema.gameInvites)
+        .set({ status: "accepted" })
+        .where(eq(schema.gameInvites.id, inv.id));
+      ctx.invalidateQueries();
+      return joined;
     },
   }),
 } satisfies ActionsModule;

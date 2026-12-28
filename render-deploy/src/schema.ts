@@ -139,11 +139,3 @@ export const voiceSignals = sqliteTable("voice_signals", {
     .notNull()
     .$defaultFn(() => new Date()),
 });
-
-export const fcmTokens = sqliteTable('fcm_tokens', {
-  id: integer('id').primaryKey({ autoIncrement: true }),
-  identityKey: text('identity_key').notNull(),
-  token: text('token').notNull().unique(),
-  createdAt: integer('created_at', { mode: 'timestamp_ms' }).notNull(),
-  updatedAt: integer('updated_at', { mode: 'timestamp_ms' }).notNull(),
-});

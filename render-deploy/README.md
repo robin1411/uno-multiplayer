@@ -45,7 +45,3 @@
   সার্ভার CORS অনুমতি দেয়, তাই অ্যাপের ভেতরে হোম স্ক্রিনের
   **“APK + ব্রাউজার একসাথে খেলো”** অংশে এই লিংক বসিয়ে যুক্ত হলেই
   ব্রাউজারের খেলোয়াড়দের সাথে একই রুম কোডে খেলা যাবে।
-
-
-## Firebase FCM
-Set FIREBASE_SERVICE_ACCOUNT_JSON on Render to the Firebase service-account JSON for project uno-multiplayer-c3c1e. The APK registers its FCM token via saveFcmToken; friend-request and game-invite notifications are sent through FCM and Web Push.

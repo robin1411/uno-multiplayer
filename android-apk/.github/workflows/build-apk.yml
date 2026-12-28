@@ -1,0 +1,194 @@
+# GitHub Actions দিয়ে ক্লাউডেই APK বানানো — Android Studio লাগবে না।
+# ব্যবহার: এই ফাইলটা রিপোর রুটে .github/workflows/build-apk.yml হিসেবে রাখো
+# (রিপোতে android-apk/ ফোল্ডারটা থাকতে হবে), তারপর GitHub-এ Actions ট্যাব →
+# "UNO APK বানাও" → Run workflow। সার্ভারের লিংকটা ঘরে বসিয়ে দিলে APK
+# খুললেই ওই সার্ভারের গেম লোড হবে। শেষ হলে ওই রানের Artifacts থেকে
+# uno-apk ডাউনলোড করে ফোনে বসাও।
+name: UNO APK বানাও
+
+on:
+  workflow_dispatch:
+    inputs:
+      server_url:
+        description: "গেম সার্ভারের লিংক (Render onrender.com লিংক বা শেয়ার লিংক)"
+        required: false
+        type: string
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - uses: android-actions/setup-android@v3
+
+      - name: Capacitor প্রজেক্ট তৈরি
+        working-directory: android-apk
+        env:
+          UNO_SERVER_URL: ${{ inputs.server_url }}
+        run: |
+          npm install
+          npx cap add android
+          npx cap sync android
+
+      - name: ভয়েস চ্যাটের মাইক অনুমতি যোগ
+        working-directory: android-apk
+        run: |
+          python3 - <<'PY'
+          import pathlib
+          p = pathlib.Path("android/app/src/main/AndroidManifest.xml")
+          s = p.read_text()
+          for perm in ("android.permission.RECORD_AUDIO",
+                       "android.permission.MODIFY_AUDIO_SETTINGS"):
+              if perm not in s:
+                  s = s.replace(
+                      "</manifest>",
+                      f'    <uses-permission android:name="{perm}" />\n</manifest>',
+                  )
+          p.write_text(s)
+          # Fail the build loudly if the mic permissions did not land —
+          # without them the WebView can never grant getUserMedia and
+          # voice chat silently never connects.
+          for perm in ("android.permission.RECORD_AUDIO",
+                       "android.permission.MODIFY_AUDIO_SETTINGS"):
+              assert perm in s, f"missing {perm} in AndroidManifest.xml"
+          print(p.read_text())
+          PY
+
+      # WebView voice: without MODE_IN_COMMUNICATION + speakerphone the
+      # APK can capture/play WebRTC audio silently or through the earpiece,
+      # so the phone player is not heard on PC. Also let remote audio play
+      # without an extra tap (autoplay) inside the app.
+      - name: ভয়েস অডিও মোড (MainActivity)
+        working-directory: android-apk
+        run: |
+          python3 - <<'PY'
+          import pathlib, re
+          files = list(pathlib.Path("android/app/src/main/java").rglob("MainActivity.java"))
+          assert files, "MainActivity.java not found"
+          p = files[0]
+          s = p.read_text()
+          pkg = re.search(r"package\s+([\w.]+);", s).group(1)
+          p.write_text(f'''package {pkg};
+
+          import android.content.Context;
+          import android.media.AudioManager;
+          import android.os.Bundle;
+          import android.widget.Toast;
+          import com.getcapacitor.BridgeActivity;
+
+          public class MainActivity extends BridgeActivity {{
+              private long lastBackAt = 0;
+              @Override
+              public void onCreate(Bundle savedInstanceState) {{
+                  super.onCreate(savedInstanceState);
+                  AudioManager am = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
+                  if (am != null) {{
+                      am.setMode(AudioManager.MODE_IN_COMMUNICATION);
+                      am.setSpeakerphoneOn(true);
+                  }}
+                  try {{
+                      getBridge().getWebView().getSettings()
+                          .setMediaPlaybackRequiresUserGesture(false);
+                  }} catch (Exception ignored) {{}}
+              }}
+
+              // One stray Back press used to close the app mid-game
+              // (the SPA has no history to go back to). Require a
+              // second press within 2 seconds to actually exit.
+              @Override
+              public void onBackPressed() {{
+                  long now = System.currentTimeMillis();
+                  if (now - lastBackAt < 2000) {{
+                      super.onBackPressed();
+                  }} else {{
+                      lastBackAt = now;
+                      Toast.makeText(this, "বের হতে আবার Back চাপো", Toast.LENGTH_SHORT).show();
+                  }}
+              }}
+
+              @Override
+              public void onDestroy() {{
+                  AudioManager am = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
+                  if (am != null) {{
+                      am.setSpeakerphoneOn(false);
+                      am.setMode(AudioManager.MODE_NORMAL);
+                  }}
+                  super.onDestroy();
+              }}
+          }}
+          ''')
+          print(p.read_text())
+          PY
+
+      # Every build gets a higher versionCode (run number), so Android
+      # treats it as an update. Signing: a fresh CI runner generates a
+      # NEW debug keystore each run, and Android refuses to install an
+      # update signed with a different key ("app not installed") — the
+      # player had to uninstall (losing name/friends identity) for every
+      # new APK. Set the repo secrets ANDROID_KEYSTORE_BASE64 /
+      # ANDROID_KEYSTORE_PASSWORD / ANDROID_KEY_ALIAS /
+      # ANDROID_KEY_PASSWORD once (see android-apk/README.md) and every
+      # build is signed with the same key, so updates install over the
+      # old app. Without the secrets the build still works, just with
+      # the old uninstall-first behaviour.
+      - name: ভার্সন ও সাইনিং
+        working-directory: android-apk
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          RUN_NUMBER: ${{ github.run_number }}
+        run: |
+          python3 - <<'PY'
+          import os, pathlib, re
+          p = pathlib.Path("android/app/build.gradle")
+          s = p.read_text()
+          run = int(os.environ.get("RUN_NUMBER") or "1")
+          s = re.sub(r"versionCode\s+\d+", f"versionCode {100 + run}", s)
+          s = re.sub(r'versionName\s+"[^"]*"', f'versionName "1.0.{run}"', s)
+          if os.environ.get("KEYSTORE_BASE64"):
+              import base64
+              pathlib.Path("release.keystore").write_bytes(
+                  base64.b64decode(os.environ["KEYSTORE_BASE64"]))
+              signing = '''
+              signingConfigs {
+                  debug {
+                      storeFile file("../../release.keystore")
+                      storePassword System.getenv("ANDROID_KEYSTORE_PASSWORD")
+                      keyAlias System.getenv("ANDROID_KEY_ALIAS")
+                      keyPassword System.getenv("ANDROID_KEY_PASSWORD")
+                  }
+              }
+              '''
+              assert "buildTypes {" in s, "buildTypes block not found"
+              s = s.replace("buildTypes {", signing + "    buildTypes {", 1)
+              print("fixed signing keystore configured")
+          else:
+              print("no keystore secret: debug signing (uninstall old APK first)")
+          p.write_text(s)
+          print(s)
+          PY
+
+      - name: APK বিল্ড
+        working-directory: android-apk/android
+        env:
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: ./gradlew assembleDebug
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: uno-apk
+          path: android-apk/android/app/build/outputs/apk/debug/app-debug.apk

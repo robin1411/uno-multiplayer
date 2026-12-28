@@ -11,6 +11,7 @@
 // progress are unaffected while the service stays awake.
 
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import { gzipSync } from "node:zlib";
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { dirname, extname, join, normalize } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -109,7 +110,6 @@ sqlite.exec(`
   );
   CREATE INDEX IF NOT EXISTS game_invites_to_idx
     ON game_invites (to_key, status);
-  CREATE TABLE IF NOT EXISTS fcm_tokens (id INTEGER PRIMARY KEY AUTOINCREMENT, identity_key TEXT NOT NULL, token TEXT NOT NULL UNIQUE, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
   CREATE TABLE IF NOT EXISTS push_subscriptions (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     identity_key TEXT NOT NULL,
@@ -206,6 +206,9 @@ const MIME: Record<string, string> = {
   ".svg": "image/svg+xml",
   ".ico": "image/x-icon",
   ".gif": "image/gif",
+  // Video GIFs: without this they went out as application/octet-stream
+  // with nosniff, which some browsers refuse to play in <video>.
+  ".mp4": "video/mp4",
   ".webm": "audio/webm",
   ".m4a": "audio/mp4",
   ".ogg": "audio/ogg",
@@ -298,6 +301,12 @@ async function handleAction(req: IncomingMessage, res: ServerResponse) {
   }
 }
 
+// The JS bundle is ~465KB: on BD mobile data an uncompressed first load
+// is the slowest part of opening the game. Gzip text assets once and
+// cache the compressed bytes (asset filenames are content-hashed).
+const GZIP_EXTS = new Set([".html", ".js", ".css", ".json", ".webmanifest", ".svg"]);
+const gzipCache = new Map<string, Buffer>();
+
 function serveFile(req: IncomingMessage, res: ServerResponse, path: string, cache: string, extra: Record<string, string> = {}) {
   let body: Buffer;
   try {
@@ -306,13 +315,29 @@ function serveFile(req: IncomingMessage, res: ServerResponse, path: string, cach
     sendJson(res, 404, { error: "পাওয়া যায়নি" });
     return;
   }
+  const ext = extname(path).toLowerCase();
+  const wantsGzip =
+    GZIP_EXTS.has(ext) &&
+    body.length > 256 &&
+    /\bgzip\b/.test(req.headers["accept-encoding"] ?? "");
+  let encoding: Record<string, string> = {};
+  if (wantsGzip) {
+    let compressed = gzipCache.get(path);
+    if (!compressed) {
+      compressed = gzipSync(body, { level: 9 });
+      gzipCache.set(path, compressed);
+    }
+    body = compressed;
+    encoding = { "content-encoding": "gzip", vary: "accept-encoding" };
+  }
   res.writeHead(200, {
-    "content-type": MIME[extname(path).toLowerCase()] ?? "application/octet-stream",
+    "content-type": MIME[ext] ?? "application/octet-stream",
     "content-length": body.length,
     "x-content-type-options": "nosniff",
     "cache-control": cache,
     ...CORS_HEADERS,
     ...extra,
+    ...encoding,
   });
   res.end(req.method === "HEAD" ? undefined : body);
 }
@@ -392,3 +417,80 @@ const port = Number(process.env.PORT ?? 10000);
 server.listen(port, "0.0.0.0", () => {
   console.log(`UNO Multiplayer listening on port ${port}`);
 });
+
+// ---------------------------------------------------------- background driver
+// Bot turns, departed seats and expired turn timers used to be driven
+// only by a client watching the room: close every tab (or let the phone
+// throttle the background tab) and the game froze mid-turn — bot quick
+// play stalled, an idle player's timer never resolved, bot-vs-bot
+// tournament matches never advanced. The standalone server now drives
+// them itself. Every drive is guarded server-side by event sequence +
+// optimistic concurrency, so racing a watching client is harmless.
+type ActionDef = {
+  handler: (ctx: unknown, args: unknown) => Promise<unknown>;
+};
+const actionDefs = Actions as unknown as Record<string, ActionDef>;
+const DRIVER_KEY = "server-driver-0001";
+let driving = false;
+async function driveGames() {
+  if (driving) return;
+  driving = true;
+  try {
+    const roomRows = sqlite
+      .prepare("SELECT code, state FROM rooms WHERE phase = 'playing' LIMIT 50")
+      .all() as { code: string; state: string }[];
+    for (const row of roomRows) {
+      try {
+        const state = JSON.parse(row.state) as {
+          phase?: string;
+          turn?: number;
+          eventSeq?: number;
+          turnDeadline?: number | null;
+          players?: { isBot?: boolean; left?: boolean }[];
+        };
+        if (state.phase !== "playing" || !Array.isArray(state.players)) continue;
+        const current = state.players[state.turn ?? -1];
+        if (!current) continue;
+        if (current.isBot || current.left) {
+          await actionDefs.advanceBot?.handler(ctx, {
+            clientKey: DRIVER_KEY,
+            code: row.code,
+            eventSeq: state.eventSeq ?? 0,
+          });
+        } else if (
+          state.turnDeadline !== null &&
+          state.turnDeadline !== undefined &&
+          Date.now() > state.turnDeadline + 400
+        ) {
+          await actionDefs.timeoutTurn?.handler(ctx, {
+            clientKey: DRIVER_KEY,
+            code: row.code,
+            eventSeq: state.eventSeq ?? 0,
+          });
+        }
+      } catch {
+        /* one bad room must not stop the driver; next tick retries */
+      }
+    }
+    // Polling a tournament is what advances bot-vs-bot matches and the
+    // anti-stall timeouts — do it here so brackets move unwatched.
+    const tRows = sqlite
+      .prepare("SELECT code FROM tournaments WHERE phase = 'playing' LIMIT 20")
+      .all() as { code: string }[];
+    for (const row of tRows) {
+      try {
+        await actionDefs.getTournament?.handler(ctx, {
+          clientKey: DRIVER_KEY,
+          code: row.code,
+        });
+      } catch {
+        /* next tick retries */
+      }
+    }
+  } catch {
+    /* driver is best-effort; clients still drive their own rooms */
+  } finally {
+    driving = false;
+  }
+}
+setInterval(() => void driveGames(), 2500);

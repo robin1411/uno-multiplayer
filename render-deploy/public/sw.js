@@ -12,6 +12,13 @@ self.addEventListener("activate", (event) => {
   event.waitUntil(self.clients.claim());
 });
 
+// No offline caching (the game needs the server anyway), but a fetch
+// handler is what some Chrome versions require before offering
+// "Install app" / Add to Home screen for the PWA.
+self.addEventListener("fetch", () => {
+  // Network passthrough: never call respondWith.
+});
+
 self.addEventListener("notificationclick", (event) => {
   event.notification.close();
   const inviteId = event.notification.data && event.notification.data.inviteId;

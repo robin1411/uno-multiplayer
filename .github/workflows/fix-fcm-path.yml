@@ -1,0 +1,20 @@
+name: Fix FCM workflow path
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  fix:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          mv .github/workflows/apply-fcm.yml/apply-fcm.yml /tmp/apply-fcm.yml
+          rmdir .github/workflows/apply-fcm.yml
+          mv /tmp/apply-fcm.yml .github/workflows/apply-fcm.yml
+          rm .github/workflows/fix-fcm-path.yml
+          git config user.name github-actions
+          git config user.email github-actions@github.com
+          git add -A
+          git commit -m "Move FCM workflow into place"
+          git push

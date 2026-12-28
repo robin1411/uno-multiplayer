@@ -1,0 +1,23 @@
+name: Restore FCM patch
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  restore:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - run: |
+          git checkout a2fb0efc47b4f8fc9bc19a512f2a6e0a01ee44b2 -- android-fcm-patch.py
+          mkdir -p render-deploy/public
+          rm -rf render-deploy/public/icons
+          cp -a public/icons render-deploy/public/icons
+          rm -f .github/workflows/restore-fcm.yml
+          git config user.name github-actions
+          git config user.email github-actions@github.com
+          git add -A
+          git commit -m "Restore FCM patch and preserved icon" || echo nothing
+          git push

@@ -1,34 +1,18 @@
-name: Apply FCM server and client
+name: Diagnose FCM anchors
 on:
   workflow_dispatch:
-permissions:
-  contents: write
 jobs:
-  apply:
+  diag:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: oven-sh/setup-bun@v2
       - run: |
-          python3 - <<'PY'
-          import pathlib, textwrap, re
-          s = pathlib.Path('.github/workflows/apply-fcm.yml/apply-fcm.yml').read_text()
-          marker = "python3 - <<'PY'"
-          start = s.index(marker) + len(marker)
-          end = s.index('\n          PY', start)
-          code = textwrap.dedent(s[start:end]).split('# APK build workflow')[0]
-          code = re.sub(r"rep\('src/actions\.ts'.*pushSubscriptions.*", "rep('src/actions.ts','pushSubscriptions,','pushSubscriptions, fcmTokens,')", code, count=1)
-          exec(compile(code, 'patch', 'exec'))
-          r = pathlib.Path('README.md')
-          t = r.read_text()
-          if 'FIREBASE_SERVICE_ACCOUNT_JSON' not in t:
-              r.write_text(t + '\n\n## Firebase FCM\nSet FIREBASE_SERVICE_ACCOUNT_JSON on Render to the Firebase service-account JSON for project uno-multiplayer-c3c1e. The APK registers its FCM token via saveFcmToken; friend-request and game-invite notifications are sent through FCM and Web Push.\n')
-          PY
-          bun install
-          bun build src/server-entry.ts --target=node --format=esm --outfile=server.mjs
-          node --check server.mjs
-          git config user.name github-actions
-          git config user.email github-actions@github.com
-          git add src public server.mjs README.md
-          git commit -m "Integrate Firebase FCM into server and client"
-          git push
+          grep -nE 'push|Push|clientKey|defineAction|ctx\.|schema\.|export|function|const actions|actions =' src/actions.ts | head -160
+          echo ---SCHEMA---
+          grep -nE 'sqliteTable|push|user' src/schema.ts
+          echo ---ENTRY---
+          grep -nE 'CREATE TABLE|actions|listen|fetch|push' src/server-entry.ts | head -80
+          echo ---SHIM---
+          cat src/space-sdk-shim.ts
+          echo ---INDEXTAIL---
+          tail -c 600 public/index.html; echo

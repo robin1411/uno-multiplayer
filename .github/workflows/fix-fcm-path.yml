@@ -62,11 +62,11 @@ jobs:
               write('README.md',r+'\n\n## Firebase FCM\nSet FIREBASE_SERVICE_ACCOUNT_JSON on Render to the Firebase service-account JSON for project uno-multiplayer-c3c1e. The APK registers its FCM token via saveFcmToken; friend-request and game-invite notifications are sent through FCM and Web Push.\n')
           print('patched')
           PY
-          bun install
+                    bun add drizzle-orm zod
           bun build src/server-entry.ts --target=node --format=esm --outfile=server.mjs
           node --check server.mjs
           git config user.name github-actions
           git config user.email github-actions@github.com
-          git add src public server.mjs README.md
+          git add src public server.mjs README.md package.json bun.lock*
           git commit -m "Integrate Firebase FCM into server and client"
           git push

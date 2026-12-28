@@ -11,12 +11,13 @@ jobs:
       - uses: oven-sh/setup-bun@v2
       - run: |
           python3 - <<'PY'
-          import pathlib, textwrap
+          import pathlib, textwrap, re
           s = pathlib.Path('.github/workflows/apply-fcm.yml/apply-fcm.yml').read_text()
           marker = "python3 - <<'PY'"
           start = s.index(marker) + len(marker)
           end = s.index('\n          PY', start)
           code = textwrap.dedent(s[start:end]).split('# APK build workflow')[0]
+          code = re.sub(r"rep\('src/actions\.ts'.*pushSubscriptions.*", "rep('src/actions.ts','pushSubscriptions,','pushSubscriptions, fcmTokens,')", code, count=1)
           exec(compile(code, 'patch', 'exec'))
           r = pathlib.Path('README.md')
           t = r.read_text()

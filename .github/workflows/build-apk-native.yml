@@ -104,7 +104,7 @@ jobs:
       - name: Build APK
         run: |
           python3 android-fcm-patch.py
-          python3 -c "import re,pathlib; p=pathlib.Path('android/app/src/main/java/com/robin1411/unomultiplayer/MainActivity.java'); t=p.read_text(); t2=re.sub(r'(protected void onActivityResult\\(int (\\w+), int (\\w+), Intent (\\w+)\\) \\{)', r'\\1 if(\\2==2002||\\2==2003){handleNative(\\2,\\3,\\4);return;}', t, count=1); assert t2!=t, 'onActivityResult anchor not found'; t2=t2.replace('public void onBackPressed() { long now','public void onBackPressed() { web.evaluateJavascript(\"(window.__unoBack&&window.__unoBack())\",null); long now'); p.write_text(t2)"
+          python3 -c "import re,pathlib; p=pathlib.Path('android/app/src/main/java/com/robin1411/unomultiplayer/MainActivity.java'); t=p.read_text(); t2=re.sub(r'(protected void onActivityResult\\(int (\\w+), int (\\w+), Intent (\\w+)\\) \\{)', r'\\1 if(\\2==2002||\\2==2003){handleNative(\\2,\\3,\\4);return;}', t, count=1); t2=t2.replace('protected void onActivityResult(int req,int res,android.content.Intent data){','protected void onActivityResult(int req,int res,android.content.Intent data){ if(req==2002||req==2003){handleNative(req,res,data);return;}'); assert 'handleNative(req' in t2; t2=t2.replace('public void onBackPressed() { long now','public void onBackPressed() { web.evaluateJavascript(\"(window.__unoBack&&window.__unoBack())\",null); long now'); p.write_text(t2)"
           cd android && gradle assembleDebug --no-daemon
       - name: Publish APK
         env: {GH_TOKEN: "${{ github.token }}"}

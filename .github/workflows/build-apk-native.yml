@@ -81,8 +81,8 @@ jobs:
            boolean hasMic(){ return checkSelfPermission(Manifest.permission.RECORD_AUDIO)==PackageManager.PERMISSION_GRANTED; }
            void js(String s){ runOnUiThread(()->web.evaluateJavascript(s,null)); }
            String q(String s){ return s==null?"null":"'"+s.replace("\\","\\\\").replace("'","\\'").replace("\n"," ")+"'"; }
-           @Override protected void onCreate(Bundle savedInstanceState) {
-            super.onCreate(savedInstanceState);
+           @Override protected void onCreate(Bundle b) {
+            super.onCreate(b);
             if(!hasMic()) requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO},1001);
             web=new WebView(this); WebSettings s=web.getSettings(); s.setJavaScriptEnabled(true); s.setDomStorageEnabled(true); s.setMediaPlaybackRequiresUserGesture(false); s.setAllowFileAccess(true);
             web.addJavascriptInterface(new Bridge(),"AndroidBridge"); web.addJavascriptInterface(new Bridge(),"Android");
@@ -98,13 +98,13 @@ jobs:
             else if(req==2002){ Task<GoogleSignInAccount> t=GoogleSignIn.getSignedInAccountFromIntent(data); try{ GoogleSignInAccount a=t.getResult(ApiException.class); String payload="{email:"+q(a.getEmail())+",name:"+q(a.getDisplayName())+",photo:"+q(a.getPhotoUrl()==null?null:a.getPhotoUrl().toString())+",id:"+q(a.getId())+"}"; js("window.onNativeGoogleSignIn&&window.onNativeGoogleSignIn("+payload+");window.onGmailSignIn&&window.onGmailSignIn("+payload+");document.dispatchEvent(new CustomEvent('native-google-signin',{detail:"+payload+"}))"); }catch(Exception e){ js("window.onNativeGoogleSignInError&&window.onNativeGoogleSignInError("+q(String.valueOf(e.getMessage()))+")"); } }
            }
            @Override public void onRequestPermissionsResult(int c,String[] p,int[] g){ super.onRequestPermissionsResult(c,p,g); if(c==1001&&micReq!=null){ if(hasMic())micReq.grant(micReq.getResources()); else micReq.deny(); micReq=null; } }
-           @Override public void onBackPressed(){ if(web==null){super.onBackPressed();return;} web.evaluateJavascript("(function(){try{if(window.__unoBack)return !!window.__unoBack();var e=new Event('uno-back',{cancelable:true});document.dispatchEvent(e);return e.defaultPrevented;}catch(x){return false}})()",v->{ if(!"true".equals(v)){ if(web.canGoBack())web.goBack(); else finish(); } }); }
+           @Override public void onBackPressed() { if (web != null && web.canGoBack()) web.goBack(); else super.onBackPressed(); }
           }
           EOF
       - name: Build APK
         run: |
           python3 android-fcm-patch.py
-          python3 -c "import re,pathlib; p=pathlib.Path('android/app/src/main/java/com/robin1411/unomultiplayer/MainActivity.java'); t=p.read_text(); t2=re.sub(r'(protected void onActivityResult\\(int (\\w+), int (\\w+), Intent (\\w+)\\) \\{)', r'\\1 if(\\2==2002||\\2==2003){handleNative(\\2,\\3,\\4);return;}', t, count=1); assert t2!=t, 'onActivityResult anchor not found'; p.write_text(t2)"
+          python3 -c "import re,pathlib; p=pathlib.Path('android/app/src/main/java/com/robin1411/unomultiplayer/MainActivity.java'); t=p.read_text(); t2=re.sub(r'(protected void onActivityResult\\(int (\\w+), int (\\w+), Intent (\\w+)\\) \\{)', r'\\1 if(\\2==2002||\\2==2003){handleNative(\\2,\\3,\\4);return;}', t, count=1); assert t2!=t, 'onActivityResult anchor not found'; t2=t2.replace('public void onBackPressed() { long now','public void onBackPressed() { web.evaluateJavascript(\"(window.__unoBack&&window.__unoBack())\",null); long now'); p.write_text(t2)"
           cd android && gradle assembleDebug --no-daemon
       - name: Publish APK
         env: {GH_TOKEN: "${{ github.token }}"}

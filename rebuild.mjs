@@ -21,7 +21,10 @@ import { fileURLToPath } from "node:url";
 
 const ROOT = dirname(fileURLToPath(import.meta.url));
 
-// 1. server bundle
+// 1. server bundle (actions + schema — a schema table added in the
+// Space but not copied here bundles as undefined and crashes at
+// runtime, which is exactly how fcm_tokens first shipped)
+cpSync(join(ROOT, "../server/src/schema.ts"), join(ROOT, "src/schema.ts"));
 const engine = readFileSync(join(ROOT, "../server/src/actions.ts"), "utf8");
 writeFileSync(
   join(ROOT, "src/actions.ts"),

@@ -121,16 +121,75 @@ sqlite.exec(`
   );
   CREATE INDEX IF NOT EXISTS push_subscriptions_identity_idx
     ON push_subscriptions (identity_key);
+  CREATE TABLE IF NOT EXISTS fcm_tokens (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    identity_key TEXT NOT NULL,
+    token TEXT NOT NULL UNIQUE,
+    platform TEXT NOT NULL DEFAULT 'android',
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS fcm_tokens_identity_idx
+    ON fcm_tokens (identity_key);
   CREATE TABLE IF NOT EXISTS server_config (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL
   );
+  -- These two were missing here while the engine already used them:
+  -- private chat and the daily leaderboard errored on the live server,
+  -- and finishing a round could throw after the result was saved.
+  CREATE TABLE IF NOT EXISTS private_messages (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    from_key TEXT NOT NULL,
+    to_key TEXT NOT NULL,
+    text TEXT NOT NULL,
+    read_at INTEGER,
+    created_at INTEGER NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS private_messages_pair_idx
+    ON private_messages (from_key, to_key, id);
+  CREATE INDEX IF NOT EXISTS private_messages_to_idx
+    ON private_messages (to_key, read_at, id);
+  CREATE TABLE IF NOT EXISTS daily_stats (
+    identity_key TEXT NOT NULL,
+    day TEXT NOT NULL,
+    name TEXT NOT NULL,
+    avatar TEXT NOT NULL,
+    avatar_key TEXT,
+    wins INTEGER NOT NULL DEFAULT 0,
+    games INTEGER NOT NULL DEFAULT 0,
+    points INTEGER NOT NULL DEFAULT 0,
+    updated_at INTEGER NOT NULL,
+    PRIMARY KEY (identity_key, day)
+  );
+  CREATE INDEX IF NOT EXISTS daily_stats_day_idx
+    ON daily_stats (day, wins, points);
+  -- Poll-path indexes: without them every room/friends/voice poll
+  -- scanned whole tables as rows accumulated.
+  CREATE INDEX IF NOT EXISTS messages_room_idx ON messages (room_id, id);
+  CREATE INDEX IF NOT EXISTS voice_signals_room_idx
+    ON voice_signals (room_code, id);
+  CREATE INDEX IF NOT EXISTS voice_signals_presence_idx
+    ON voice_signals (room_code, kind, created_at);
+  CREATE INDEX IF NOT EXISTS rooms_updated_idx ON rooms (updated_at);
+  CREATE INDEX IF NOT EXISTS rooms_phase_updated_idx
+    ON rooms (phase, updated_at);
+  CREATE INDEX IF NOT EXISTS tournaments_updated_idx
+    ON tournaments (updated_at);
+  CREATE INDEX IF NOT EXISTS friendships_addressee_idx
+    ON friendships (addressee_key, status);
 `);
-// Existing standalone DBs predate the abandoned column.
-try {
-  sqlite.exec("ALTER TABLE player_stats ADD COLUMN abandoned INTEGER NOT NULL DEFAULT 0");
-} catch {
-  /* column already exists */
+// Existing standalone DBs predate these columns.
+for (const ddl of [
+  "ALTER TABLE player_stats ADD COLUMN abandoned INTEGER NOT NULL DEFAULT 0",
+  "ALTER TABLE player_profiles ADD COLUMN net_slow INTEGER NOT NULL DEFAULT 0",
+  "ALTER TABLE player_profiles ADD COLUMN net_at INTEGER",
+]) {
+  try {
+    sqlite.exec(ddl);
+  } catch {
+    /* column already exists */
+  }
 }
 
 function normalizeParam(value: unknown): string | number | bigint | Uint8Array | null {
@@ -166,7 +225,49 @@ function blobPath(key: string): string | null {
   return join(BLOB_DIR, key);
 }
 
+// Firebase service account for FCM (closed-app Android notifications).
+// Read from the Render secret file (firebase-service-account.json,
+// mounted at /etc/secrets/), an explicit credentials path, or the
+// FIREBASE_SERVICE_ACCOUNT_JSON env var. The credential itself is
+// never logged and never sent to clients; the game engine only gets
+// the parsed object. Missing credential = FCM off, Web Push still on.
+function loadFcmServiceAccount(): unknown {
+  const candidates = [
+    process.env.GOOGLE_APPLICATION_CREDENTIALS,
+    "/etc/secrets/firebase-service-account.json",
+    join(ROOT, "firebase-service-account.json"),
+    join(DATA_DIR, "firebase-service-account.json"),
+  ].filter((p): p is string => !!p);
+  for (const path of candidates) {
+    try {
+      if (existsSync(path)) {
+        const parsed = JSON.parse(readFileSync(path, "utf8")) as unknown;
+        console.log("FCM: service account loaded from secret file");
+        return parsed;
+      }
+    } catch {
+      console.error("FCM: service account file could not be parsed");
+      return null;
+    }
+  }
+  const inline = process.env.FIREBASE_SERVICE_ACCOUNT_JSON;
+  if (inline) {
+    try {
+      const parsed = JSON.parse(inline) as unknown;
+      console.log("FCM: service account loaded from env");
+      return parsed;
+    } catch {
+      console.error("FCM: FIREBASE_SERVICE_ACCOUNT_JSON is not valid JSON");
+      return null;
+    }
+  }
+  console.log("FCM: no service account found — Android push off");
+  return null;
+}
+const fcmServiceAccount = loadFcmServiceAccount();
+
 const ctx = {
+  fcmServiceAccount,
   db: () => db,
   blobs: {
     async put(key: string, bytes: Uint8Array) {

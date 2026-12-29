@@ -1,4 +1,4 @@
-import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
+import { integer, primaryKey, sqliteTable, text } from "drizzle-orm/sqlite-core";
 
 export const rooms = sqliteTable("rooms", {
   id: integer("id").primaryKey({ autoIncrement: true }),
@@ -65,6 +65,10 @@ export const playerProfiles = sqliteTable("player_profiles", {
   name: text("name").notNull(),
   avatar: text("avatar").notNull(),
   avatarKey: text("avatar_key"),
+  // Client-reported slow connection (heartbeat): shown as a badge on
+  // that player's photo at the table so others know why they are slow.
+  netSlow: integer("net_slow").notNull().default(0),
+  netAt: integer("net_at", { mode: "timestamp_ms" }),
   lastSeenAt: integer("last_seen_at", { mode: "timestamp_ms" })
     .notNull()
     .$defaultFn(() => new Date()),
@@ -121,6 +125,24 @@ export const pushSubscriptions = sqliteTable("push_subscriptions", {
     .$defaultFn(() => new Date()),
 });
 
+// FCM registration tokens from the Android app. Web Push cannot reach
+// a WebView APK (no PushManager there), so closed-app invite
+// notifications on Android go through Firebase Cloud Messaging: the
+// app hands its token to the page, the page saves it here, and the
+// server sends via the FCM HTTP v1 API. One row per device token.
+export const fcmTokens = sqliteTable("fcm_tokens", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  identityKey: text("identity_key").notNull(),
+  token: text("token").notNull().unique(),
+  platform: text("platform").notNull().default("android"),
+  createdAt: integer("created_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+  updatedAt: integer("updated_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+});
+
 // Small key/value store; holds the generated VAPID keypair for Web Push.
 export const serverConfig = sqliteTable("server_config", {
   key: text("key").primaryKey(),
@@ -139,3 +161,36 @@ export const voiceSignals = sqliteTable("voice_signals", {
     .notNull()
     .$defaultFn(() => new Date()),
 });
+
+// Private 1-to-1 chat between accepted friends. Identity keys stay
+// server-side; the client addresses friends by publicId only.
+export const privateMessages = sqliteTable("private_messages", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  fromKey: text("from_key").notNull(),
+  toKey: text("to_key").notNull(),
+  text: text("text").notNull(),
+  readAt: integer("read_at", { mode: "timestamp_ms" }),
+  createdAt: integer("created_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+});
+
+// Per-day results for the daily leaderboard. `day` is the Asia/Dhaka
+// calendar date (YYYY-MM-DD) the round finished on.
+export const dailyStats = sqliteTable(
+  "daily_stats",
+  {
+    identityKey: text("identity_key").notNull(),
+    day: text("day").notNull(),
+    name: text("name").notNull(),
+    avatar: text("avatar").notNull(),
+    avatarKey: text("avatar_key"),
+    wins: integer("wins").notNull().default(0),
+    games: integer("games").notNull().default(0),
+    points: integer("points").notNull().default(0),
+    updatedAt: integer("updated_at", { mode: "timestamp_ms" })
+      .notNull()
+      .$defaultFn(() => new Date()),
+  },
+  (t) => [primaryKey({ columns: [t.identityKey, t.day] })],
+);

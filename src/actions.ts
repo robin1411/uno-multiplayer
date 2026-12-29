@@ -1,9 +1,11 @@
 // UNO Multiplayer — server-authoritative game engine.
-// Hands and the deck never leave the server; clients only receive their own
-// hand plus public table state.
+// Hands and the deck stay on the server; clients receive their own hand
+// plus public table state. The one exception: a player may grant
+// permission for already-placed (finished, watch-only) players to see
+// their hand while the rest play on — see shareHandWithPlaced.
 
 import { defineAction, z, type ActionsModule, type Ctx } from "./space-sdk-shim";
-import { and, desc, eq, gt, inArray, like, lt, ne, or } from "drizzle-orm";
+import { and, count, desc, eq, gt, inArray, like, lt, ne, not, or, sql } from "drizzle-orm";
 import * as schema from "./schema";
 
 // ---------------------------------------------------------------- types
@@ -25,11 +27,23 @@ interface Player {
   score: number;
   wins: number;
   unoArmed: boolean;
+  // Finishing place this round (1 = first out). A placed player is
+  // watch-only: their seat is skipped and the rest keep playing for
+  // 2nd/3rd/4th. Null while still in the round.
+  place: number | null;
+  // Points earned this round, awarded at placement time from the hands
+  // still in play then (1st scores off everyone, 2nd off 3rd/4th, …).
+  roundPoints: number;
   // True once the player has already gone down to 1 card this round.
   // With the unoPenaltyOnce rule on, the UNO call (and its penalty) only
   // applies that first time; after that, playing down to 1 card again
   // needs no call and no penalty. Rule off: the call is due every time.
   unoSettled: boolean;
+  // Permission this player granted: while they are still playing, players
+  // who already finished (placed 1st/2nd/… and now only watch) may see
+  // this hand face-up. Default off; only the player themselves can turn
+  // it on, and they can revoke it any time. Spectators never get it.
+  shareHandWithPlaced: boolean;
 }
 interface Spectator {
   key: string;
@@ -101,6 +115,9 @@ interface GameState {
     createdAt?: number;
   } | null;
   tournamentRecorded: boolean;
+  // Seats that voted for a rematch after the round finished. A majority
+  // of the human players still at the table starts the next round.
+  rematchVotes: number[];
   // Identity keys the host removed from this room. Without this a removed
   // player just rejoined by code a second later (left flag cleared on
   // join) and the kick did nothing.
@@ -112,6 +129,19 @@ const COLOR_BN: Record<Color, string> = { R: "লাল", Y: "হলুদ", G: 
 const BOT_NAMES = ["রোবো রানা", "কার্ড কিং", "ঝটপট জসিম", "টার্বো টুনি", "ম্যাজিক মনা", "স্পিডি সুমন"];
 const BOT_AVATARS = ["🤖", "👑", "🦊", "🐼", "🦁", "🐸"];
 const REACTIONS = ["😂", "😱", "🔥", "👏", "😎", "🤯", "💀", "❤️", "👍", "🎉"];
+// Spectators get their own extra emoji tray on top of the player set —
+// watching-the-show faces (popcorn, peeking, gasping) that only make
+// sense from the gallery. The server accepts the union from anyone in
+// the room; the client only offers the extra set to spectators (and to
+// placed players who are now just watching).
+const SPECTATOR_REACTIONS = ["👀", "🍿", "🙌", "🫣", "🤣", "😬", "🥳", "😮"];
+const ALL_REACTIONS = [...REACTIONS, ...SPECTATOR_REACTIONS];
+// Voice-message effects: chosen by the sender before recording, stored
+// with the message, and applied by every listener's player at playback
+// (pitch/ring-modulation/echo in WebAudio), so the stored audio itself
+// stays the original recording.
+const VOICE_EFFECTS = ["normal", "chipmunk", "deep", "robot", "echo"] as const;
+type VoiceEffect = (typeof VOICE_EFFECTS)[number];
 // Built-in animated GIF stickers shipped with the client; chat messages of
 // kind "gif" carry one of these ids as their text.
 const GIF_IDS = [
@@ -161,6 +191,34 @@ const levelSchema = z.object({
   nextLevelXp: z.number(),
   progress: z.number(),
 });
+
+// A player's lifetime record, public to everyone at the table: opponents
+// can open it from a seat and see wins / matches / points / level before
+// and during a game. Identity keys never leave the server — only these
+// numbers, keyed by seat in the room view.
+const publicStatsSchema = z.object({
+  wins: z.number(),
+  games: z.number(),
+  abandoned: z.number(),
+  points: z.number(),
+  level: levelSchema,
+});
+type PublicStats = z.infer<typeof publicStatsSchema>;
+
+function publicStats(
+  row: { wins: number; games: number; abandoned: number; points: number } | undefined,
+): PublicStats {
+  const wins = row?.wins ?? 0;
+  const games = row?.games ?? 0;
+  const points = row?.points ?? 0;
+  return {
+    wins,
+    games,
+    abandoned: row?.abandoned ?? 0,
+    points,
+    level: levelInfo(wins, games, points),
+  };
+}
 
 // ---------------------------------------------------------------- identity
 
@@ -219,23 +277,27 @@ function shuffle<T>(arr: T[]): T[] {
   return a;
 }
 
-function buildDeck(round: number): Card[] {
+function buildDeck(round: number, copies = 1): Card[] {
   const cards: Card[] = [];
   let n = 0;
   const push = (c: Card["c"], v: string) => cards.push({ id: `${round}-${n++}`, c, v });
-  for (const c of COLORS) {
-    push(c, "0");
-    for (let d = 1; d <= 9; d++) {
-      push(c, String(d));
-      push(c, String(d));
+  // Big hands (25 cards × 4 players = 100 of a 108-card deck) would leave
+  // almost no draw pile, so those rounds shuffle two decks together.
+  for (let copy = 0; copy < copies; copy++) {
+    for (const c of COLORS) {
+      push(c, "0");
+      for (let d = 1; d <= 9; d++) {
+        push(c, String(d));
+        push(c, String(d));
+      }
+      for (const v of ["S", "R", "D"]) {
+        push(c, v);
+        push(c, v);
+      }
     }
-    for (const v of ["S", "R", "D"]) {
-      push(c, v);
-      push(c, v);
-    }
+    for (let i = 0; i < 4; i++) push("W", "W");
+    for (let i = 0; i < 4; i++) push("W", "W4");
   }
-  for (let i = 0; i < 4; i++) push("W", "W");
-  for (let i = 0; i < 4; i++) push("W", "W4");
   return shuffle(cards);
 }
 
@@ -309,9 +371,30 @@ function setDeadline(state: GameState) {
       : null;
 }
 
-function advance(state: GameState, steps: number) {
+// Players still in the round: not yet placed. A placed (finished)
+// player only watches — turns, skips and penalties pass over their seat.
+function unplacedSeats(state: GameState): number[] {
+  return state.players
+    .map((p, seat) => ({ p, seat }))
+    .filter(({ p }) => p.place === null)
+    .map(({ seat }) => seat);
+}
+
+function seatAfter(state: GameState, from: number, steps: number): number {
   const n = state.players.length;
-  state.turn = (((state.turn + state.direction * steps) % n) + n) % n;
+  if (n === 0) return from;
+  let seat = from;
+  let remaining = steps;
+  let guard = 0;
+  while (remaining > 0 && guard++ < n * (steps + 2)) {
+    seat = (((seat + state.direction) % n) + n) % n;
+    if (state.players[seat]?.place === null) remaining -= 1;
+  }
+  return seat;
+}
+
+function advance(state: GameState, steps: number) {
+  state.turn = seatAfter(state, state.turn, steps);
   state.hasDrawn = false;
   state.drawnCardId = null;
   // unoArmed survives turn changes: pressing UNO at 2 cards stays valid
@@ -335,26 +418,86 @@ function drawCards(state: GameState, player: Player, count: number): Card[] {
   return drawn;
 }
 
-function finishRound(state: GameState, winnerSeat: number) {
-  const winner = state.players[winnerSeat];
-  if (!winner) return;
-  let points = 0;
-  state.players.forEach((p, i) => {
-    if (i !== winnerSeat) points += p.hand.reduce((s, c) => s + cardPoints(c), 0);
+const PLACE_BN = ["", "১ম", "২য়", "৩য়", "৪র্থ"];
+
+// Record a finishing place. Points come from the hands still in play
+// at this moment: 1st scores off everyone else, 2nd off those still
+// playing for 3rd/4th, and so on. The placed player then only watches.
+function placePlayer(state: GameState, seat: number, awardPoints = true): number {
+  const player = state.players[seat];
+  if (!player) return 0;
+  if (player.place !== null) return player.place;
+  const place = state.players.filter((p) => p.place !== null).length + 1;
+  player.place = place;
+  if (awardPoints) {
+    let points = 0;
+    state.players.forEach((p, i) => {
+      if (i !== seat && p.place === null)
+        points += p.hand.reduce((sum, c) => sum + cardPoints(c), 0);
+    });
+    player.roundPoints += points;
+    player.score += points;
+  }
+  if (place === 1) player.wins += 1;
+  return place;
+}
+
+// The round ends only when every seat has a place: 1st finished first
+// and watched, the rest played on for 2nd/3rd/4th. A forced winner
+// (tournament forfeit) takes 1st; anyone still unplaced is ranked by
+// the points left in hand, fewest first.
+function finishRound(state: GameState, forcedWinnerSeat?: number) {
+  if (forcedWinnerSeat !== undefined) placePlayer(state, forcedWinnerSeat);
+  const remaining = unplacedSeats(state).sort((a, b) => {
+    const handPoints = (seat: number) =>
+      (state.players[seat]?.hand ?? []).reduce((sum, c) => sum + cardPoints(c), 0);
+    return handPoints(a) - handPoints(b);
   });
-  winner.score += points;
-  winner.wins += 1;
-  state.winnerSeat = winnerSeat;
-  state.roundScore = points;
+  for (const seat of remaining) placePlayer(state, seat, false);
+  const winnerSeat = state.players.findIndex((p) => p.place === 1);
+  const winner = winnerSeat >= 0 ? state.players[winnerSeat] : undefined;
+  state.winnerSeat = winnerSeat >= 0 ? winnerSeat : null;
+  state.roundScore = winner?.roundPoints ?? 0;
   state.phase = "finished";
   state.turnDeadline = null;
   state.pendingDraw = 0;
   state.pendingKind = null;
-  if (state.settings.targetScore > 0 && winner.score >= state.settings.targetScore) {
-    state.matchWinnerSeat = winnerSeat;
-    emit(state, "match-win", `${winner.name} পুরো ম্যাচ জিতেছে! (${winner.score} পয়েন্ট)`, winnerSeat, null);
+  if (!winner) return;
+  if (state.settings.targetScore > 0) {
+    const contenders = state.players
+      .map((p, seat) => ({ p, seat }))
+      .filter(({ p }) => p.score >= state.settings.targetScore)
+      .sort(
+        (a, b) =>
+          b.p.score - a.p.score || (a.p.place ?? 99) - (b.p.place ?? 99),
+      );
+    const champion = contenders[0];
+    if (champion) {
+      state.matchWinnerSeat = champion.seat;
+      emit(
+        state,
+        "match-win",
+        `${champion.p.name} পুরো ম্যাচ জিতেছে! (${champion.p.score} পয়েন্ট)`,
+        champion.seat,
+        null,
+      );
+      return;
+    }
+  }
+  if (state.players.length > 2) {
+    const ranking = [...state.players]
+      .sort((a, b) => (a.place ?? 99) - (b.place ?? 99))
+      .map((p) => `${PLACE_BN[p.place ?? 0] ?? p.place} ${p.name}`)
+      .join(" · ");
+    emit(state, "win", `রাউন্ড শেষ! ${ranking}`, winnerSeat, null);
   } else {
-    emit(state, "win", `${winner.name} জিতেছে! +${points} পয়েন্ট`, winnerSeat, null);
+    emit(
+      state,
+      "win",
+      `${winner.name} জিতেছে! +${winner.roundPoints} পয়েন্ট`,
+      winnerSeat,
+      null,
+    );
   }
 }
 
@@ -408,20 +551,64 @@ function applyPlay(
   }
   player.unoArmed = false;
 
-  const n = state.players.length;
-  const nextSeat = (((seat + state.direction) % n) + n) % n;
+  const nextSeat = seatAfter(state, seat, 1);
 
   if (player.hand.length === 0) {
-    // Last-card draw penalties land before scoring — including any
-    // penalty already stacked against this player: finishing with a
-    // +2 on top of a pending +4 stack means the victim draws the
-    // whole stack (6), not just the last card's 2.
-    if (card.v === "D" || card.v === "W4") {
-      const victim = state.players[nextSeat];
-      if (victim)
-        drawCards(state, victim, state.pendingDraw + (card.v === "D" ? 2 : 4));
+    // Finished: take the next place and become watch-only. With 3-4
+    // players the rest keep playing for the remaining places — the
+    // round ends only when one player is left, who takes last place.
+    const stillPlaying = unplacedSeats(state).filter((s2) => s2 !== seat);
+    if (stillPlaying.length <= 1) {
+      // Last-card draw penalties land before scoring — including any
+      // penalty already stacked against this player: finishing with a
+      // +2 on top of a pending +4 stack means the victim draws the
+      // whole stack (6), not just the last card's 2.
+      if (card.v === "D" || card.v === "W4") {
+        const victim = state.players[nextSeat];
+        if (victim)
+          drawCards(state, victim, state.pendingDraw + (card.v === "D" ? 2 : 4));
+      }
+      placePlayer(state, seat);
+      finishRound(state);
+      return;
     }
-    finishRound(state, seat);
+    const place = placePlayer(state, seat);
+    emit(
+      state,
+      place === 1 ? "win" : "place",
+      place === 1
+        ? `🏆 ${player.name} ১ম হয়েছে! +${player.roundPoints} পয়েন্ট — এখন শুধু দেখবে, বাকিরা ২য়/৩য়/৪র্থ-এর জন্য খেলবে`
+        : `${player.name} ${PLACE_BN[place] ?? place} হয়েছে! +${player.roundPoints} পয়েন্ট — এখন শুধু দেখবে`,
+      seat,
+      null,
+    );
+    // The finishing card's effect still lands on the players left in:
+    // skip/reverse/+2/+4 all apply, passing over placed seats.
+    switch (card.v) {
+      case "S": {
+        const skipped = state.players[nextSeat];
+        emit(state, "skip", `⊘ ${skipped?.name ?? ""} বাদ পড়ল!`, nextSeat, null);
+        advance(state, 2);
+        break;
+      }
+      case "R":
+        state.direction = state.direction === 1 ? -1 : 1;
+        emit(state, "reverse", "⇄ দিক বদলে গেল!", seat, null);
+        advance(state, 1);
+        break;
+      case "D":
+        state.pendingDraw += 2;
+        state.pendingKind = "D";
+        advance(state, 1);
+        break;
+      case "W4":
+        state.pendingDraw += 4;
+        state.pendingKind = "W4";
+        advance(state, 1);
+        break;
+      default:
+        advance(state, 1);
+    }
     return;
   }
 
@@ -437,7 +624,7 @@ function applyPlay(
     case "R": {
       state.direction = state.direction === 1 ? -1 : 1;
       emit(state, "reverse", "⇄ দিক বদলে গেল!", seat, null);
-      advance(state, n === 2 ? 2 : 1);
+      advance(state, unplacedSeats(state).length === 2 ? 2 : 1);
       break;
     }
     case "D":
@@ -524,27 +711,37 @@ function settleLeftSeats(state: GameState) {
   if (state.phase !== "playing" || !humanOnlyRoom(state)) return;
   const active = state.players
     .map((p, seat) => ({ p, seat }))
-    .filter(({ p }) => !p.left);
-  if (active.length === 1 && state.players.length > 1) {
-    const winner = active[0] as { p: Player; seat: number };
-    emit(
-      state,
-      "abandoned",
-      `বাকি সবাই মাঝপথে খেলা ছেড়ে গেছে (abandoned) — ${winner.p.name} জিতেছে`,
-      winner.seat,
-      null,
-    );
-    finishRound(state, winner.seat);
+    .filter(({ p }) => !p.left && p.place === null);
+  if (active.length <= 1 && state.players.length > 1) {
+    // One friend still in (or none): they take the next place, the
+    // departed take the places after, and the round is decided.
+    const last = active[0];
+    if (last) {
+      const place = placePlayer(state, last.seat);
+      emit(
+        state,
+        "abandoned",
+        place === 1
+          ? `বাকি সবাই মাঝপথে খেলা ছেড়ে গেছে (abandoned) — ${last.p.name} জিতেছে`
+          : `বাকিরা মাঝপথে খেলা ছেড়ে গেছে (abandoned) — ${last.p.name} ${PLACE_BN[place] ?? place} হয়েছে`,
+        last.seat,
+        null,
+      );
+    }
+    finishRound(state);
     return;
   }
   let guard = 0;
   while (state.phase === "playing" && guard++ < 8) {
     const current = state.players[state.turn];
-    if (!current?.left) break;
-    if (state.pendingDraw > 0) {
+    if (!current?.left && current?.place === null) break;
+    if (current?.place !== null && current?.place !== undefined) {
+      // A placed player never takes a turn — pass over the seat.
+      advance(state, 1);
+    } else if (state.pendingDraw > 0) {
       applyDraw(state, state.turn);
     } else {
-      emit(state, "pass", `${current.name} নেই — চাল বাদ গেল`, state.turn, null);
+      emit(state, "pass", `${current?.name ?? ""} নেই — চাল বাদ গেল`, state.turn, null);
       advance(state, 1);
     }
   }
@@ -595,12 +792,11 @@ function bestColor(player: Player): Color {
 function botMove(state: GameState) {
   const seat = state.turn;
   const player = state.players[seat];
-  if (!player || state.phase !== "playing") return;
+  if (!player || state.phase !== "playing" || player.place !== null) return;
   const level = state.settings.botLevel;
   const playable = player.hand.filter((c) => canPlay(state, c, player.hand));
 
-  const n = state.players.length;
-  const nextSeat = (((seat + state.direction) % n) + n) % n;
+  const nextSeat = seatAfter(state, seat, 1);
   const next = state.players[nextSeat];
   const nextDanger = next !== undefined && next.hand.length <= 2;
 
@@ -663,6 +859,7 @@ function startRound(state: GameState) {
     state.matchWinnerSeat = null;
   }
   state.round += 1;
+  state.rematchVotes = [];
   state.phase = "playing";
   state.winnerSeat = null;
   state.roundScore = 0;
@@ -671,13 +868,21 @@ function startRound(state: GameState) {
   state.direction = 1;
   state.hasDrawn = false;
   state.drawnCardId = null;
-  state.deck = buildDeck(state.round);
+  state.deck = buildDeck(
+    state.round,
+    state.players.length * state.settings.cardsPerPlayer > 80 ? 2 : 1,
+  );
   state.discard = [];
   for (const p of state.players) {
     p.hand = [];
     p.left = p.left && !p.isBot ? p.left : false;
     p.unoArmed = false;
     p.unoSettled = false;
+    // Card-view permission is per-round: a grant from last round must
+    // never silently carry into the next one.
+    p.shareHandWithPlaced = false;
+    p.place = null;
+    p.roundPoints = 0;
   }
   for (let i = 0; i < state.settings.cardsPerPlayer; i++) {
     for (const p of state.players) {
@@ -747,6 +952,7 @@ function newState(settings: Settings): GameState {
     chatSeq: 0,
     tournament: null,
     tournamentRecorded: false,
+    rematchVotes: [],
     removedKeys: [],
   };
 }
@@ -834,6 +1040,7 @@ async function loadRoom(ctx: Ctx, code: string): Promise<{ row: RoomRow; state: 
   state.tournament ??= null;
   state.tournamentRecorded ??= false;
   state.removedKeys = Array.isArray(state.removedKeys) ? state.removedKeys : [];
+  state.rematchVotes = Array.isArray(state.rematchVotes) ? state.rematchVotes : [];
   state.chatSeq ??= state.eventSeq;
   for (const p of state.players) {
     p.hand = Array.isArray(p.hand) ? p.hand : [];
@@ -843,6 +1050,9 @@ async function loadRoom(ctx: Ctx, code: string): Promise<{ row: RoomRow; state: 
     p.wins = typeof p.wins === "number" ? p.wins : 0;
     p.unoArmed ??= false;
     p.unoSettled ??= false;
+    p.shareHandWithPlaced ??= false;
+    p.place = typeof p.place === "number" ? p.place : null;
+    p.roundPoints = typeof p.roundPoints === "number" ? p.roundPoints : 0;
     p.avatarKey ??= null;
   }
   for (const s of state.spectators) s.avatarKey ??= null;
@@ -905,71 +1115,135 @@ async function saveRoom(ctx: Ctx, row: RoomRow, state: GameState) {
   ctx.invalidateQueries();
 }
 
-async function recordStats(ctx: Ctx, state: GameState) {
+// Atomic increment upsert: two rooms finishing at the same moment for
+// the same player used to race select-then-write and lose a result
+// (or throw on the primary key and error the winning play).
+async function bumpPlayerStats(
+  ctx: Ctx,
+  player: Player,
+  delta: { wins: number; games: number; abandoned: number; points: number },
+) {
   const db = ctx.db<typeof schema>();
-  // Persist the marker so a later save doesn't double-count.
+  await db
+    .insert(schema.playerStats)
+    .values({
+      identityKey: player.key,
+      name: player.name,
+      avatar: player.avatar,
+      avatarKey: player.avatarKey ?? null,
+      wins: delta.wins,
+      games: delta.games,
+      abandoned: delta.abandoned,
+      points: delta.points,
+      updatedAt: new Date(),
+    })
+    .onConflictDoUpdate({
+      target: schema.playerStats.identityKey,
+      set: {
+        name: player.name,
+        avatar: player.avatar,
+        avatarKey: player.avatarKey ?? null,
+        wins: sql`${schema.playerStats.wins} + ${delta.wins}`,
+        games: sql`${schema.playerStats.games} + ${delta.games}`,
+        abandoned: sql`${schema.playerStats.abandoned} + ${delta.abandoned}`,
+        points: sql`${schema.playerStats.points} + ${delta.points}`,
+        updatedAt: new Date(),
+      },
+    });
+}
+
+async function recordStats(ctx: Ctx, state: GameState) {
   for (const [seat, p] of state.players.entries()) {
     if (p.isBot) continue;
-    const existing = await db
-      .select()
-      .from(schema.playerStats)
-      .where(eq(schema.playerStats.identityKey, p.key))
-      .limit(1);
-    const prev = existing[0];
-    const values = {
-      identityKey: p.key,
-      name: p.name,
-      avatar: p.avatar,
-      avatarKey: p.avatarKey ?? null,
-      wins: (prev?.wins ?? 0) + (seat === state.winnerSeat ? 1 : 0),
-      games: (prev?.games ?? 0) + 1,
+    await bumpPlayerStats(ctx, p, {
+      wins: seat === state.winnerSeat ? 1 : 0,
+      games: 1,
       // A seat that left mid-round is recorded as abandoned in the
       // player's history, alongside the game itself.
-      abandoned:
-        (prev?.abandoned ?? 0) + (p.left && seat !== state.winnerSeat ? 1 : 0),
-      points: (prev?.points ?? 0) + (seat === state.winnerSeat ? state.roundScore : 0),
-      updatedAt: new Date(),
-    };
-    if (prev) {
-      await db
-        .update(schema.playerStats)
-        .set(values)
-        .where(eq(schema.playerStats.identityKey, p.key));
-    } else {
-      await db.insert(schema.playerStats).values(values);
-    }
+      abandoned: p.left && seat !== state.winnerSeat ? 1 : 0,
+      points: p.roundPoints ?? 0,
+    });
+    await recordDaily(ctx, p, {
+      wins: seat === state.winnerSeat ? 1 : 0,
+      games: 1,
+      points: p.roundPoints ?? 0,
+    });
   }
 }
 
 // The last human leaving a bot room deletes the room, so no finished round
 // ever records it — record the abandoned game in their history directly.
 async function recordAbandoned(ctx: Ctx, player: Player) {
-  const db = ctx.db<typeof schema>();
-  const existing = await db
-    .select()
-    .from(schema.playerStats)
-    .where(eq(schema.playerStats.identityKey, player.key))
-    .limit(1);
-  const prev = existing[0];
-  const values = {
-    identityKey: player.key,
-    name: player.name,
-    avatar: player.avatar,
-    avatarKey: player.avatarKey ?? null,
-    wins: prev?.wins ?? 0,
-    games: (prev?.games ?? 0) + 1,
-    abandoned: (prev?.abandoned ?? 0) + 1,
-    points: prev?.points ?? 0,
-    updatedAt: new Date(),
+  await bumpPlayerStats(ctx, player, {
+    wins: 0,
+    games: 1,
+    abandoned: 1,
+    points: 0,
+  });
+  await recordDaily(ctx, player, { wins: 0, games: 1, points: 0 });
+}
+
+// Rematch vote: majority of the human players still at the table.
+// Bots don't vote; a lone human vs bots passes with their single vote.
+function rematchInfo(state: GameState, me: string) {
+  const humans = state.players
+    .map((pl, seat) => ({ pl, seat }))
+    .filter(({ pl }) => !pl.isBot && !pl.left);
+  const votes = (state.rematchVotes ?? []).filter((seat) =>
+    humans.some((h) => h.seat === seat),
+  );
+  const mySeat = state.players.findIndex((pl) => pl.key === me);
+  return {
+    votes,
+    needed: humans.length === 0 ? 1 : Math.floor(humans.length / 2) + 1,
+    humanCount: humans.length,
+    myVote: votes.includes(mySeat),
   };
-  if (prev) {
-    await db
-      .update(schema.playerStats)
-      .set(values)
-      .where(eq(schema.playerStats.identityKey, player.key));
-  } else {
-    await db.insert(schema.playerStats).values(values);
-  }
+}
+
+// Asia/Dhaka calendar day (YYYY-MM-DD) for the daily leaderboard —
+// the day rolls over at midnight Bangladesh time for everyone.
+function dhakaDay(at = new Date()): string {
+  return new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Asia/Dhaka",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(at);
+}
+
+async function recordDaily(
+  ctx: Ctx,
+  player: Player,
+  delta: { wins: number; games: number; points: number },
+) {
+  const db = ctx.db<typeof schema>();
+  const day = dhakaDay();
+  await db
+    .insert(schema.dailyStats)
+    .values({
+      identityKey: player.key,
+      day,
+      name: player.name,
+      avatar: player.avatar,
+      avatarKey: player.avatarKey ?? null,
+      wins: delta.wins,
+      games: delta.games,
+      points: delta.points,
+      updatedAt: new Date(),
+    })
+    .onConflictDoUpdate({
+      target: [schema.dailyStats.identityKey, schema.dailyStats.day],
+      set: {
+        name: player.name,
+        avatar: player.avatar,
+        avatarKey: player.avatarKey ?? null,
+        wins: sql`${schema.dailyStats.wins} + ${delta.wins}`,
+        games: sql`${schema.dailyStats.games} + ${delta.games}`,
+        points: sql`${schema.dailyStats.points} + ${delta.points}`,
+        updatedAt: new Date(),
+      },
+    });
 }
 
 // ---------------------------------------------------------------- views
@@ -1014,7 +1288,22 @@ const roomViewSchema = z.object({
       isHost: z.boolean(),
       isTurn: z.boolean(),
       unoArmed: z.boolean(),
+      // Finishing place this round (1 = first out, watch-only after);
+      // null while still playing. roundPoints: points earned at placement.
+      place: z.number().nullable(),
+      roundPoints: z.number(),
+      // This player granted placed (finished, watch-only) players
+      // permission to see their hand. visibleHand carries the actual
+      // cards ONLY when the caller is placed, this player is still
+      // playing, and permission is on (bots always allow it — they
+      // have no privacy to protect); otherwise null.
+      shareHand: z.boolean(),
+      // Their phone reported a slow connection recently: badge on photo.
+      netSlow: z.boolean(),
+      visibleHand: z.array(cardSchema).nullable(),
       level: z.number(),
+      // Lifetime record for the opponent-stats sheet; null for bots.
+      stats: publicStatsSchema.nullable(),
       // Friend system: opaque public handle + relation to the caller,
       // so the lobby can offer "add friend" without exposing identity keys.
       publicId: z.string().nullable(),
@@ -1038,6 +1327,7 @@ const roomViewSchema = z.object({
       avatar: z.string(),
       avatarUrl: z.string().nullable(),
       isMe: z.boolean(),
+      netSlow: z.boolean(),
     }),
   ),
   myHand: z.array(cardSchema),
@@ -1053,6 +1343,14 @@ const roomViewSchema = z.object({
   drawnCardId: z.string().nullable(),
   winnerSeat: z.number().nullable(),
   matchWinnerSeat: z.number().nullable(),
+  // Rematch vote after a finished round: who voted, how many votes a
+  // majority needs, and whether the caller has voted.
+  rematch: z.object({
+    votes: z.array(z.number()),
+    needed: z.number(),
+    humanCount: z.number(),
+    myVote: z.boolean(),
+  }),
   roundScore: z.number(),
   round: z.number(),
   turnDeadline: z.number().nullable(),
@@ -1082,6 +1380,13 @@ const roomViewSchema = z.object({
       // Voice messages only: playable audio URL + recorded length.
       audioUrl: z.string().nullable(),
       durationSec: z.number().nullable(),
+      // Voice messages only: the effect the sender picked (null = plain).
+      voiceEffect: z.enum(VOICE_EFFECTS).nullable(),
+      // Sent by someone watching as a spectator, not seated as a player.
+      fromSpectator: z.boolean(),
+      // Sender seat (100+ spectator, -1 gone) so reactions can fly
+      // from that player's photo to the table centre.
+      senderSeat: z.number(),
     }),
   ),
 });
@@ -1128,16 +1433,22 @@ async function roomView(
     .orderBy(desc(schema.messages.id))
     .limit(20);
   const msgs = [...chatMsgs, ...reactionMsgs].sort((a, b) => b.id - a.id);
-  // Voice messages store {"k": blobKey, "d": seconds} as their text.
-  const voiceMeta = new Map<number, { key: string; durationSec: number }>();
+  // Voice messages store {"k": blobKey, "d": seconds, "e": effect} as text.
+  const voiceMeta = new Map<
+    number,
+    { key: string; durationSec: number; effect: VoiceEffect }
+  >();
   for (const m of msgs) {
     if (m.kind !== "voice") continue;
     try {
-      const parsed = JSON.parse(m.text) as { k?: unknown; d?: unknown };
+      const parsed = JSON.parse(m.text) as { k?: unknown; d?: unknown; e?: unknown };
       if (typeof parsed.k === "string" && /^voice\/[A-Za-z0-9._-]{8,100}$/.test(parsed.k))
         voiceMeta.set(m.id, {
           key: parsed.k,
           durationSec: typeof parsed.d === "number" ? parsed.d : 0,
+          effect: VOICE_EFFECTS.includes(parsed.e as VoiceEffect)
+            ? (parsed.e as VoiceEffect)
+            : "normal",
         });
     } catch {
       /* malformed voice row renders as a plain bubble */
@@ -1154,16 +1465,23 @@ async function roomView(
   const mePlayer = mySeat >= 0 ? state.players[mySeat] : undefined;
   const isSpectator = state.spectators.some((s) => s.key === me);
   const myTurn = state.phase === "playing" && mySeat === state.turn;
-  const humanKeys = state.players.filter((p) => !p.isBot).map((p) => p.key);
+  // Only a placed player (finished, watch-only) may ever receive another
+  // player's cards, and only from a still-playing player who granted
+  // permission (bots always allow it). Spectators and players still in
+  // the round never see anyone else's hand.
+  const callerPlaced =
+    state.phase === "playing" && !!mePlayer && (mePlayer.place ?? null) !== null;
+  const humanKeys = [
+    ...state.players.filter((p) => !p.isBot).map((p) => p.key),
+    ...state.spectators.map((s) => s.key),
+  ];
   const statRows = humanKeys.length
     ? await db
         .select()
         .from(schema.playerStats)
         .where(inArray(schema.playerStats.identityKey, humanKeys))
     : [];
-  const levelByKey = new Map(
-    statRows.map((r) => [r.identityKey, levelInfo(r.wins, r.games, r.points).level]),
-  );
+  const statsByKey = new Map(statRows.map((r) => [r.identityKey, publicStats(r)]));
   const profileRows = humanKeys.length
     ? await db
         .select()
@@ -1171,22 +1489,35 @@ async function roomView(
         .where(inArray(schema.playerProfiles.identityKey, humanKeys))
     : [];
   const publicIdByKey = new Map(profileRows.map((r) => [r.identityKey, r.publicId]));
+  const netSlowByKey = new Map(
+    profileRows.map((r) => [
+      r.identityKey,
+      !!r.netSlow && !!r.netAt && Date.now() - r.netAt.getTime() < 20000,
+    ]),
+  );
   const relationByKey = await relationsFor(ctx, me, humanKeys);
   // Presence only: ICE/offer traffic must never push a heartbeat out of
   // the window (that made connected players vanish from the voice bar).
-  // 35s window survives background-tab timer throttling on phones.
+  // 95s window: a backgrounded phone tab/WebView can throttle timers to
+  // about once a minute, and the old 35s window made a still-connected
+  // player vanish — peers then tore the call down and voice cut out.
+  // A real exit still sends an explicit leave, which wins immediately.
   const voiceRows = await db
-    .select()
+    .select({
+      fromSeat: schema.voiceSignals.fromSeat,
+      kind: schema.voiceSignals.kind,
+      payload: schema.voiceSignals.payload,
+    })
     .from(schema.voiceSignals)
     .where(
       and(
         eq(schema.voiceSignals.roomCode, row.code),
         inArray(schema.voiceSignals.kind, ["presence", "leave"]),
-        gt(schema.voiceSignals.createdAt, new Date(Date.now() - 35000)),
+        gt(schema.voiceSignals.createdAt, new Date(Date.now() - 95000)),
       ),
     )
     .orderBy(desc(schema.voiceSignals.id))
-    .limit(200);
+    .limit(400);
   const voiceBySeat = new Map<
     number,
     { seat: number; muted: boolean; listenOnly: boolean }
@@ -1236,7 +1567,19 @@ async function roomView(
       isHost: p.key === row.hostKey,
       isTurn: state.phase === "playing" && state.turn === seat,
       unoArmed: p.unoArmed ?? false,
-      level: p.isBot ? 0 : (levelByKey.get(p.key) ?? 1),
+      place: p.place ?? null,
+      roundPoints: p.roundPoints ?? 0,
+      shareHand: !!p.shareHandWithPlaced,
+      netSlow: !p.isBot && !!netSlowByKey.get(p.key),
+      visibleHand:
+        callerPlaced &&
+        p.key !== me &&
+        (p.place ?? null) === null &&
+        (p.isBot || !!p.shareHandWithPlaced)
+          ? p.hand
+          : null,
+      level: p.isBot ? 0 : (statsByKey.get(p.key)?.level.level ?? 1),
+      stats: p.isBot ? null : (statsByKey.get(p.key) ?? publicStats(undefined)),
       publicId: p.isBot ? null : (publicIdByKey.get(p.key) ?? null),
       relation: p.isBot
         ? ("bot" as const)
@@ -1259,6 +1602,7 @@ async function roomView(
       avatar: s.avatar,
       avatarUrl: urlFor(s.avatarKey),
       isMe: s.key === me,
+      netSlow: !!netSlowByKey.get(s.key),
     })),
     myHand: mePlayer ? mePlayer.hand : [],
     // Only the turn player may play — no out-of-turn plays of any kind.
@@ -1277,6 +1621,7 @@ async function roomView(
     drawnCardId: myTurn ? state.drawnCardId : null,
     winnerSeat: state.winnerSeat,
     matchWinnerSeat: state.matchWinnerSeat,
+    rematch: rematchInfo(state, me),
     roundScore: state.roundScore,
     round: state.round,
     turnDeadline: state.turnDeadline,
@@ -1297,6 +1642,15 @@ async function roomView(
         at: m.createdAt.getTime(),
         audioUrl: voiceMeta.has(m.id) ? urlFor(voiceMeta.get(m.id)?.key) : null,
         durationSec: voiceMeta.get(m.id)?.durationSec ?? null,
+        voiceEffect:
+          m.kind === "voice" ? (voiceMeta.get(m.id)?.effect ?? "normal") : null,
+        fromSpectator: state.spectators.some((s) => s.key === m.senderKey),
+        senderSeat: (() => {
+          const seat = state.players.findIndex((p) => p.key === m.senderKey);
+          if (seat >= 0) return seat;
+          const spec = state.spectators.findIndex((s) => s.key === m.senderKey);
+          return spec >= 0 ? 100 + spec : -1;
+        })(),
       })),
   };
 }
@@ -1315,6 +1669,7 @@ const settingsInput = z.object({
     z.literal(10),
     z.literal(15),
     z.literal(20),
+    z.literal(25),
   ]),
   maxPlayers: z.number().int().min(2).max(4),
   timerSec: z.union([z.literal(0), z.literal(15), z.literal(30), z.literal(60)]),
@@ -1352,6 +1707,9 @@ function addBot(state: GameState) {
     wins: 0,
     unoArmed: false,
     unoSettled: false,
+    shareHandWithPlaced: false,
+      place: null,
+      roundPoints: 0,
   });
 }
 
@@ -1524,6 +1882,8 @@ const tournamentViewSchema = z.object({
       isBot: z.boolean(),
       isMe: z.boolean(),
       level: z.number(),
+      // Lifetime record, same opponent-stats sheet as in a room.
+      stats: publicStatsSchema.nullable(),
     }),
   ),
   matches: z.array(
@@ -1556,9 +1916,7 @@ async function tournamentView(
         .from(schema.playerStats)
         .where(inArray(schema.playerStats.identityKey, humanKeys))
     : [];
-  const levelByKey = new Map(
-    statRows.map((r) => [r.identityKey, levelInfo(r.wins, r.games, r.points).level]),
-  );
+  const statsByKey = new Map(statRows.map((r) => [r.identityKey, publicStats(r)]));
   return {
     code: row.code,
     name: t.name,
@@ -1574,7 +1932,8 @@ async function tournamentView(
       avatarUrl: e.avatarKey ? (urls.get(e.avatarKey) ?? null) : null,
       isBot: e.isBot,
       isMe: e.key === me,
-      level: e.isBot ? 0 : (levelByKey.get(e.key) ?? 1),
+      level: e.isBot ? 0 : (statsByKey.get(e.key)?.level.level ?? 1),
+      stats: e.isBot ? null : (statsByKey.get(e.key) ?? publicStats(undefined)),
     })),
     matches: t.matches.map((m) => ({ ...m })),
   };
@@ -1628,6 +1987,9 @@ async function ensureMatchRoom(
       wins: 0,
       unoArmed: false,
       unoSettled: false,
+      shareHandWithPlaced: false,
+      place: null,
+      roundPoints: 0,
     });
   }
   state.tournament = {
@@ -2054,7 +2416,7 @@ function isAllowedPushEndpoint(endpoint: string): boolean {
   );
 }
 
-async function sendPushToUser(
+async function sendWebPushToUser(
   ctx: Ctx,
   identityKey: string,
   payload: { title: string; body: string; inviteId: number | null },
@@ -2092,7 +2454,17 @@ async function sendPushToUser(
             // Never follow a redirect off the allowlisted push host.
             redirect: "manual",
           });
-          if (response.status === 404 || response.status === 410) {
+          // 401/403 = the subscription was made under a different
+          // VAPID key (the standalone server's database — and with it
+          // the keypair — is wiped on restart). The row can never
+          // deliver again; the client re-subscribes under the current
+          // key on its next visit.
+          if (
+            response.status === 401 ||
+            response.status === 403 ||
+            response.status === 404 ||
+            response.status === 410
+          ) {
             await db
               .delete(schema.pushSubscriptions)
               .where(eq(schema.pushSubscriptions.id, sub.id));
@@ -2107,6 +2479,214 @@ async function sendPushToUser(
   }
 }
 
+// ---------------------------------------------------------------- FCM push
+// The Android APK is a WebView: it has no Notification API and no
+// PushManager, so Web Push above can never reach it — with the game
+// closed there was simply no path for an invite to arrive. The app
+// registers with Firebase Cloud Messaging instead and hands its
+// registration token to the page (window.UnoAndroid bridge), the page
+// saves it via saveFcmToken, and invites are sent here through the
+// FCM HTTP v1 API. The service-account credential is injected by the
+// standalone (Render) server from its secret file / env — it is never
+// in this code and never reaches the client. Without it (Muse Space)
+// this quietly does nothing.
+
+interface FcmServiceAccount {
+  projectId: string;
+  clientEmail: string;
+  privateKeyPem: string;
+}
+
+function fcmServiceAccount(ctx: Ctx): FcmServiceAccount | null {
+  const raw = (ctx as { fcmServiceAccount?: unknown }).fcmServiceAccount;
+  if (!raw || typeof raw !== "object") return null;
+  const sa = raw as Record<string, unknown>;
+  const projectId = sa.project_id;
+  const clientEmail = sa.client_email;
+  const privateKey = sa.private_key;
+  if (
+    typeof projectId !== "string" ||
+    !/^[a-z0-9-]+$/.test(projectId) ||
+    typeof clientEmail !== "string" ||
+    !clientEmail.includes("@") ||
+    typeof privateKey !== "string" ||
+    !privateKey.includes("BEGIN PRIVATE KEY")
+  )
+    return null;
+  return { projectId, clientEmail, privateKeyPem: privateKey };
+}
+
+let fcmTokenCache: { token: string; expiresAt: number; email: string } | null =
+  null;
+// A broken credential / dead egress must not make every invite wait
+// on Google: remember a failed token exchange for a minute.
+let fcmTokenFailureUntil = 0;
+
+async function fcmAccessToken(sa: FcmServiceAccount): Promise<string | null> {
+  if (
+    fcmTokenCache &&
+    fcmTokenCache.email === sa.clientEmail &&
+    fcmTokenCache.expiresAt > Date.now() + 60_000
+  )
+    return fcmTokenCache.token;
+  if (Date.now() < fcmTokenFailureUntil) return null;
+  try {
+    const now = Math.floor(Date.now() / 1000);
+    const header = b64urlEncode(
+      new TextEncoder().encode(JSON.stringify({ alg: "RS256", typ: "JWT" })),
+    );
+    const claims = b64urlEncode(
+      new TextEncoder().encode(
+        JSON.stringify({
+          iss: sa.clientEmail,
+          scope: "https://www.googleapis.com/auth/firebase.messaging",
+          aud: "https://oauth2.googleapis.com/token",
+          iat: now,
+          exp: now + 3600,
+        }),
+      ),
+    );
+    const signingInput = `${header}.${claims}`;
+    const der = b64urlDecode(
+      sa.privateKeyPem
+        .replace(/-----BEGIN PRIVATE KEY-----/, "")
+        .replace(/-----END PRIVATE KEY-----/, "")
+        .replace(/\s+/g, "")
+        .replace(/\+/g, "-")
+        .replace(/\//g, "_"),
+    );
+    const key = await crypto.subtle.importKey(
+      "pkcs8",
+      der as WebCryptoBytes,
+      { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" },
+      false,
+      ["sign"],
+    );
+    const signature = new Uint8Array(
+      await crypto.subtle.sign(
+        "RSASSA-PKCS1-v1_5",
+        key,
+        new TextEncoder().encode(signingInput) as WebCryptoBytes,
+      ),
+    );
+    const assertion = `${signingInput}.${b64urlEncode(signature)}`;
+    const response = await fetch("https://oauth2.googleapis.com/token", {
+      method: "POST",
+      headers: { "content-type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({
+        grant_type: "urn:ietf:params:oauth:grant-type:jwt-bearer",
+        assertion,
+      }).toString(),
+      signal: AbortSignal.timeout(5000),
+    });
+    if (!response.ok) {
+      fcmTokenFailureUntil = Date.now() + 60_000;
+      return null;
+    }
+    const data = (await response.json()) as {
+      access_token?: string;
+      expires_in?: number;
+    };
+    if (!data.access_token) return null;
+    fcmTokenCache = {
+      token: data.access_token,
+      expiresAt: Date.now() + (data.expires_in ?? 3600) * 1000,
+      email: sa.clientEmail,
+    };
+    return data.access_token;
+  } catch {
+    fcmTokenFailureUntil = Date.now() + 60_000;
+    return null;
+  }
+}
+
+async function sendFcmToUser(
+  ctx: Ctx,
+  identityKey: string,
+  payload: { title: string; body: string; inviteId: number | null },
+): Promise<void> {
+  try {
+    const sa = fcmServiceAccount(ctx);
+    if (!sa) return;
+    const db = ctx.db<typeof schema>();
+    const rows = await db
+      .select()
+      .from(schema.fcmTokens)
+      .where(eq(schema.fcmTokens.identityKey, identityKey));
+    if (rows.length === 0) return;
+    const accessToken = await fcmAccessToken(sa);
+    if (!accessToken) return;
+    await Promise.all(
+      rows.map(async (row) => {
+        try {
+          const response = await fetch(
+            `https://fcm.googleapis.com/v1/projects/${sa.projectId}/messages:send`,
+            {
+              method: "POST",
+              headers: {
+                authorization: `Bearer ${accessToken}`,
+                "content-type": "application/json",
+              },
+              body: JSON.stringify({
+                message: {
+                  token: row.token,
+                  // A notification payload is what Android displays
+                  // while the app is backgrounded or fully closed;
+                  // data carries the invite so a tap can join.
+                  notification: { title: payload.title, body: payload.body },
+                  data: {
+                    inviteId:
+                      payload.inviteId !== null ? String(payload.inviteId) : "",
+                    type: payload.inviteId !== null ? "invite" : "friend",
+                  },
+                  android: {
+                    priority: "HIGH",
+                    ttl: "600s",
+                    notification: {
+                      channel_id: "uno_invites",
+                      tag:
+                        payload.inviteId !== null
+                          ? `uno-invite-${payload.inviteId}`
+                          : "uno-friend",
+                    },
+                  },
+                },
+              }),
+              signal: AbortSignal.timeout(5000),
+            },
+          );
+          if (response.status === 404 || response.status === 400) {
+            // UNREGISTERED / invalid token: the app was uninstalled
+            // or its token rotated. Drop it so it stops being tried.
+            const text = await response.text().catch(() => "");
+            if (/UNREGISTERED|registration-token-not-registered|INVALID_ARGUMENT/i.test(text))
+              await db
+                .delete(schema.fcmTokens)
+                .where(eq(schema.fcmTokens.id, row.id));
+          }
+        } catch {
+          /* dead token or no egress — in-app banner still covers it */
+        }
+      }),
+    );
+  } catch {
+    /* push is best-effort */
+  }
+}
+
+// One call for every closed-app path: browser/PWA via Web Push,
+// Android app via FCM. Both are best-effort and never fail the invite.
+async function sendPushToUser(
+  ctx: Ctx,
+  identityKey: string,
+  payload: { title: string; body: string; inviteId: number | null },
+): Promise<void> {
+  await Promise.all([
+    sendWebPushToUser(ctx, identityKey, payload),
+    sendFcmToUser(ctx, identityKey, payload),
+  ]);
+}
+
 // ---------------------------------------------------------------- friends
 
 type Relation = "friend" | "pending_out" | "pending_in" | "none";
@@ -2119,6 +2699,9 @@ const friendPersonSchema = z.object({
   avatarUrl: z.string().nullable(),
   level: z.number(),
   online: z.boolean(),
+  // Seated in a game that is running right now ("খেলছে" status).
+  // Status only — the room code is never exposed through this.
+  inGame: z.boolean(),
   lastSeenAt: z.number(),
 });
 type FriendPerson = z.infer<typeof friendPersonSchema>;
@@ -2128,6 +2711,68 @@ function makePublicId(): string {
   let id = "P";
   for (let i = 0; i < 9; i++) id += chars[Math.floor(Math.random() * chars.length)];
   return id;
+}
+
+// The public player ID is derived from the identity key, so the SAME
+// player gets the SAME ID even after the server database is wiped
+// (Render's free plan has no persistent disk: a restart/redeploy erases
+// profiles and friendships). That stability is what lets a phone-side
+// saved-friends backup re-link the same two people afterwards instead
+// of the friend list coming back empty. One-way hash: knowing the ID
+// reveals nothing about the identity key behind it.
+function deterministicPublicId(identity: string): string {
+  const chars = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
+  const hash = (seed: number): number => {
+    let h1 = 0xdeadbeef ^ seed;
+    let h2 = 0x41c6ce57 ^ seed;
+    for (let i = 0; i < identity.length; i++) {
+      const ch = identity.charCodeAt(i);
+      h1 = Math.imul(h1 ^ ch, 2654435761);
+      h2 = Math.imul(h2 ^ ch, 1597334677);
+    }
+    h1 =
+      Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^
+      Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+    h2 =
+      Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^
+      Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+    return 4294967296 * (2097151 & h2) + (h1 >>> 0);
+  };
+  let n = hash(0x9e3779b9);
+  let id = "P";
+  for (let i = 0; i < 9; i++) {
+    if (n < chars.length) n = hash(n + i + 1);
+    id += chars[n % chars.length];
+    n = Math.floor(n / chars.length);
+  }
+  return id;
+}
+
+// A saved friend whose profile does not exist yet (they have not opened
+// the game since the server was wiped) gets a placeholder profile under
+// this identity, so they still show in the list by name. When the real
+// player returns and claims their deterministic ID, the placeholder's
+// friendship/invite rows are re-pointed at the real identity.
+const SAVED_PLACEHOLDER_PREFIX = "saved:";
+
+async function mergePlaceholderInto(ctx: Ctx, placeholderKey: string, me: string) {
+  const db = ctx.db<typeof schema>();
+  await db
+    .update(schema.friendships)
+    .set({ requesterKey: me })
+    .where(eq(schema.friendships.requesterKey, placeholderKey));
+  await db
+    .update(schema.friendships)
+    .set({ addresseeKey: me })
+    .where(eq(schema.friendships.addresseeKey, placeholderKey));
+  await db
+    .update(schema.gameInvites)
+    .set({ fromKey: me })
+    .where(eq(schema.gameInvites.fromKey, placeholderKey));
+  await db
+    .update(schema.gameInvites)
+    .set({ toKey: me })
+    .where(eq(schema.gameInvites.toKey, placeholderKey));
 }
 
 // Every player who opens the game (home poll, creating/joining a room)
@@ -2148,24 +2793,85 @@ async function upsertProfile(
     .where(eq(schema.playerProfiles.identityKey, me))
     .limit(1);
   const prev = existing[0];
+  const stableId = deterministicPublicId(me);
   if (prev) {
+    // Migrate a legacy random ID to the stable one (once), so a later
+    // database wipe recreates this player under the ID their friends
+    // have saved. If a placeholder already holds the stable ID (a
+    // friend restored us before we came back), absorb it first.
+    let publicId = prev.publicId;
+    if (publicId !== stableId) {
+      const holder = await db
+        .select()
+        .from(schema.playerProfiles)
+        .where(eq(schema.playerProfiles.publicId, stableId))
+        .limit(1);
+      const held = holder[0];
+      if (!held) {
+        publicId = stableId;
+      } else if (held.identityKey === `${SAVED_PLACEHOLDER_PREFIX}${stableId}`) {
+        await mergePlaceholderInto(ctx, held.identityKey, me);
+        await db
+          .delete(schema.playerProfiles)
+          .where(eq(schema.playerProfiles.identityKey, held.identityKey));
+        publicId = stableId;
+      }
+      // A real other player holding it is a hash collision: keep ours.
+    }
     const updated = await db
       .update(schema.playerProfiles)
       // A null key means "this device does not carry the photo", not
       // "delete it" — deleting goes through clearAvatar. Wiping here made
       // the photo vanish from friend lists whenever another device (or a
       // cleared browser) opened the game.
-      .set({ name, avatar, avatarKey: avatarKey ?? prev.avatarKey, lastSeenAt: now, updatedAt: now })
+      .set({
+        name,
+        avatar,
+        avatarKey: avatarKey ?? prev.avatarKey,
+        publicId,
+        lastSeenAt: now,
+        updatedAt: now,
+      })
       .where(eq(schema.playerProfiles.identityKey, me))
       .returning();
     return updated[0] ?? prev;
+  }
+  // No profile yet. A friend may already have restored us as a
+  // placeholder under our stable ID — claim it so the saved friendship
+  // rows point at the real identity again.
+  const holder = await db
+    .select()
+    .from(schema.playerProfiles)
+    .where(eq(schema.playerProfiles.publicId, stableId))
+    .limit(1);
+  const held = holder[0];
+  if (held && held.identityKey === `${SAVED_PLACEHOLDER_PREFIX}${stableId}`) {
+    await mergePlaceholderInto(ctx, held.identityKey, me);
+    const claimed = await db
+      .update(schema.playerProfiles)
+      .set({
+        identityKey: me,
+        name,
+        avatar,
+        avatarKey: avatarKey ?? held.avatarKey,
+        // The real player's first return starts now, whatever date the
+        // placeholder was created on.
+        createdAt: now,
+        lastSeenAt: now,
+        updatedAt: now,
+      })
+      .where(eq(schema.playerProfiles.identityKey, held.identityKey))
+      .returning();
+    if (claimed[0]) return claimed[0];
   }
   for (let attempt = 0; attempt < 8; attempt++) {
     const inserted = await db
       .insert(schema.playerProfiles)
       .values({
         identityKey: me,
-        publicId: makePublicId(),
+        // Stable ID normally; a random one only if a real other player
+        // already holds it (hash collision).
+        publicId: held && attempt === 0 ? makePublicId() : stableId,
         name,
         avatar,
         avatarKey,
@@ -2258,6 +2964,46 @@ async function friendPeople(
     stats.map((s) => [s.identityKey, levelInfo(s.wins, s.games, s.points).level]),
   );
   const now = Date.now();
+  // Who is seated in a running game right now? Scan recently-active
+  // playing rooms (a stale abandoned room must not mark someone as
+  // playing forever) and match seats against these profiles only.
+  // Only someone seen in the last 2 minutes can actually be playing
+  // (their client heartbeats every few seconds) — when nobody qualifies,
+  // skip the room scan entirely instead of parsing room states on every
+  // friends poll.
+  const wanted = new Set(
+    profiles
+      .filter((p) => now - p.lastSeenAt.getTime() < 120_000)
+      .map((p) => p.identityKey),
+  );
+  const playingKeys = new Set<string>();
+  const liveRooms =
+    wanted.size === 0
+      ? []
+      : await db
+          .select({ state: schema.rooms.state })
+          .from(schema.rooms)
+          .where(
+            and(
+              eq(schema.rooms.phase, "playing"),
+              gt(schema.rooms.updatedAt, new Date(now - 30 * 60_000)),
+            ),
+          )
+          .orderBy(desc(schema.rooms.updatedAt))
+          .limit(80);
+  for (const row of liveRooms) {
+    try {
+      const state = JSON.parse(row.state) as {
+        players?: { key: string; isBot: boolean; left: boolean }[];
+      };
+      for (const p of state.players ?? []) {
+        if (!p.isBot && !p.left && wanted.has(p.key)) playingKeys.add(p.key);
+      }
+    } catch {
+      /* unreadable room state — skip it */
+    }
+    if (playingKeys.size >= wanted.size) break;
+  }
   return profiles.map((p) => ({
     publicId: p.publicId,
     name: p.name,
@@ -2265,8 +3011,120 @@ async function friendPeople(
     avatarUrl: p.avatarKey ? (urls.get(p.avatarKey) ?? null) : null,
     level: levelByKey.get(p.identityKey) ?? 1,
     online: now - p.lastSeenAt.getTime() < 45_000,
+    inGame: playingKeys.has(p.identityKey),
     lastSeenAt: p.lastSeenAt.getTime(),
   }));
+}
+
+export interface SavedFriendInput {
+  publicId: string;
+  name: string;
+  avatar: string;
+}
+
+// Re-link friends the phone remembers after the server database was
+// wiped (free hosting restart). Consent is preserved: my backup alone
+// only creates a pending row; it becomes an accepted friendship when
+// the other side also has me saved (their restore upgrades the pending
+// row), which is exactly the state both phones were in before the wipe.
+// Nobody has to search by name or accept a request again — both players
+// just open the game once. A friend who has not returned yet is kept as
+// a placeholder profile so they still appear in the list by name.
+//
+// Creating brand-new pending rows is limited to a fresh profile (the
+// first days after a wipe/reinstall): after that, a missing friendship
+// means someone removed it, and a stale backup must not resurrect it.
+// Upgrading an existing pending row (mutual backup) always applies.
+const RESTORE_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
+
+async function restoreSavedFriends(
+  ctx: Ctx,
+  me: string,
+  myProfile: ProfileRow,
+  saved: SavedFriendInput[],
+) {
+  if (saved.length === 0) return;
+  const db = ctx.db<typeof schema>();
+  const now = new Date();
+  const freshProfile = now.getTime() - myProfile.createdAt.getTime() < RESTORE_WINDOW_MS;
+  const seen = new Set<string>();
+  for (const entry of saved) {
+    const publicId = entry.publicId.trim().toUpperCase();
+    if (!/^[A-Z0-9]{4,20}$/.test(publicId)) continue;
+    if (publicId === myProfile.publicId || seen.has(publicId)) continue;
+    seen.add(publicId);
+
+    let profile = (
+      await db
+        .select()
+        .from(schema.playerProfiles)
+        .where(eq(schema.playerProfiles.publicId, publicId))
+        .limit(1)
+    )[0];
+    if (!profile) {
+      if (!freshProfile) continue;
+      const placeholderKey = `${SAVED_PLACEHOLDER_PREFIX}${publicId}`;
+      await db
+        .insert(schema.playerProfiles)
+        .values({
+          identityKey: placeholderKey,
+          publicId,
+          name: entry.name.trim().slice(0, 24) || "খেলোয়াড়",
+          avatar: entry.avatar.slice(0, 8) || "🦊",
+          avatarKey: null,
+          // Never seen on this server yet: offline until they return.
+          lastSeenAt: new Date(0),
+          createdAt: now,
+          updatedAt: now,
+        })
+        .onConflictDoNothing();
+      profile = (
+        await db
+          .select()
+          .from(schema.playerProfiles)
+          .where(eq(schema.playerProfiles.publicId, publicId))
+          .limit(1)
+      )[0];
+      if (!profile) continue;
+    }
+    const otherKey = profile.identityKey;
+    if (otherKey === me) continue;
+
+    const rows = await db
+      .select()
+      .from(schema.friendships)
+      .where(
+        or(
+          and(
+            eq(schema.friendships.requesterKey, me),
+            eq(schema.friendships.addresseeKey, otherKey),
+          ),
+          and(
+            eq(schema.friendships.requesterKey, otherKey),
+            eq(schema.friendships.addresseeKey, me),
+          ),
+        ),
+      )
+      .limit(1);
+    const row = rows[0];
+    if (!row) {
+      if (!freshProfile) continue;
+      await db.insert(schema.friendships).values({
+        requesterKey: me,
+        addresseeKey: otherKey,
+        status: "pending",
+        createdAt: now,
+        updatedAt: now,
+      });
+    } else if (row.status === "pending" && row.addresseeKey === me) {
+      // They already restored/requested me and I have them saved too:
+      // mutual backup — the friendship is back, no accept tap needed.
+      await db
+        .update(schema.friendships)
+        .set({ status: "accepted", updatedAt: now })
+        .where(eq(schema.friendships.id, row.id));
+    }
+  }
 }
 
 // Shared by joinRoom and accepting a friend invite (which joins the
@@ -2312,6 +3170,9 @@ async function joinRoomInternal(
       wins: 0,
       unoArmed: false,
       unoSettled: false,
+      shareHandWithPlaced: false,
+      place: null,
+      roundPoints: 0,
     });
     emit(state, "join", `${name} রুমে ঢুকল`, state.players.length - 1, null);
   } else {
@@ -2399,6 +3260,25 @@ export const Actions = {
         level: levelSchema,
         rank: z.number().nullable(),
       }),
+      // Today's leaderboard (Asia/Dhaka day): only rounds finished today.
+      dailyLeaderboard: z.array(
+        z.object({
+          name: z.string(),
+          avatar: z.string(),
+          avatarUrl: z.string().nullable(),
+          wins: z.number(),
+          games: z.number(),
+          points: z.number(),
+          publicId: z.string().nullable(),
+          relation: z.enum(["me", "friend", "pending_out", "pending_in", "none"]),
+        }),
+      ),
+      dailyMe: z.object({
+        wins: z.number(),
+        games: z.number(),
+        points: z.number(),
+        rank: z.number().nullable(),
+      }),
       tournaments: z.array(
         z.object({
           code: z.string(),
@@ -2437,11 +3317,11 @@ export const Actions = {
         const mine = state.players.some((p) => p.key === me) || row.hostKey === me;
         const joinable = state.phase !== "playing" && state.players.length < maxPlayers;
         if (!mine && !(state.settings.isPublic && joinable)) continue;
-        // Own rooms and public rooms get separate quotas: five stale
-        // rooms of mine used to fill the whole list and hide every
-        // public room other players had opened.
-        if (mine && mineCount >= 5) continue;
-        if (!mine && publicCount >= 5) continue;
+        // Own rooms and public rooms get separate candidate quotas:
+        // stale rooms of mine used to fill the whole list and hide
+        // every public room other players had opened.
+        if (mine && mineCount >= 2) continue;
+        if (!mine && publicCount >= 2) continue;
         if (mine) mineCount += 1;
         else publicCount += 1;
         const host = state.players.find((p) => p.key === row.hostKey);
@@ -2456,27 +3336,92 @@ export const Actions = {
           mine,
           updatedAt: row.updatedAt.getTime(),
         });
-        if (mineCount >= 5 && publicCount >= 5) break;
+        if (mineCount >= 2 && publicCount >= 2) break;
       }
+      // Home shows at most 2 rooms — a longer list just clutters it.
+      // Keep the newest room of mine and the newest public room so
+      // neither kind hides the other, then fill any spare slot by
+      // recency and display newest first.
+      const picked: typeof rooms = [];
+      for (const r of [rooms.find((x) => x.mine), rooms.find((x) => !x.mine)]) {
+        if (r && !picked.includes(r)) picked.push(r);
+      }
+      for (const r of rooms) {
+        if (picked.length >= 2) break;
+        if (!picked.includes(r)) picked.push(r);
+      }
+      picked.sort((a, b) => b.updatedAt - a.updatedAt);
+      rooms.splice(0, rooms.length, ...picked);
       const stats = await db
         .select()
         .from(schema.playerStats)
         .orderBy(desc(schema.playerStats.wins), desc(schema.playerStats.points))
         .limit(15);
-      const urls = await avatarUrls(ctx, stats.map((s) => s.avatarKey));
+      const dailyRows = await db
+        .select()
+        .from(schema.dailyStats)
+        .where(eq(schema.dailyStats.day, dhakaDay()))
+        .orderBy(desc(schema.dailyStats.wins), desc(schema.dailyStats.points))
+        .limit(15);
+      const myDaily = dailyRows.find((r) => r.identityKey === me) ??
+        (
+          await db
+            .select()
+            .from(schema.dailyStats)
+            .where(
+              and(
+                eq(schema.dailyStats.identityKey, me),
+                eq(schema.dailyStats.day, dhakaDay()),
+              ),
+            )
+            .limit(1)
+        )[0];
+      // Rank by COUNT query: loading every stats row on each home poll
+      // grew with the player base and lagged the free server.
+      const myDailyRank = myDaily
+        ? ((
+            await db
+              .select({ n: count() })
+              .from(schema.dailyStats)
+              .where(
+                and(
+                  eq(schema.dailyStats.day, dhakaDay()),
+                  or(
+                    gt(schema.dailyStats.wins, myDaily.wins),
+                    and(
+                      eq(schema.dailyStats.wins, myDaily.wins),
+                      gt(schema.dailyStats.points, myDaily.points),
+                    ),
+                  ),
+                ),
+              )
+          )[0]?.n ?? 0) + 1
+        : null;
+      const urls = await avatarUrls(ctx, [
+        ...stats.map((s) => s.avatarKey),
+        ...dailyRows.map((s) => s.avatarKey),
+      ]);
       const myStatRows = await db
         .select()
         .from(schema.playerStats)
         .where(eq(schema.playerStats.identityKey, me))
         .limit(1);
       const myStats = myStatRows[0];
-      const allStats = await db.select().from(schema.playerStats);
       const myRank = myStats
-        ? allStats.filter(
-            (r) =>
-              r.wins > myStats.wins ||
-              (r.wins === myStats.wins && r.points > myStats.points),
-          ).length + 1
+        ? ((
+            await db
+              .select({ n: count() })
+              .from(schema.playerStats)
+              .where(
+                or(
+                  gt(schema.playerStats.wins, myStats.wins),
+                  and(
+                    eq(schema.playerStats.wins, myStats.wins),
+                    gt(schema.playerStats.points, myStats.points),
+                  ),
+                ),
+              )
+          )[0]?.n ?? 0) + 1
         : null;
       const tRows = await db
         .select()
@@ -2508,23 +3453,20 @@ export const Actions = {
         });
         if (tournaments.length >= 10) break;
       }
-      const lbProfiles = stats.length
+      const lbKeys = [
+        ...new Set([
+          ...stats.map((s) => s.identityKey),
+          ...dailyRows.map((s) => s.identityKey),
+        ]),
+      ];
+      const lbProfiles = lbKeys.length
         ? await db
             .select()
             .from(schema.playerProfiles)
-            .where(
-              inArray(
-                schema.playerProfiles.identityKey,
-                stats.map((s) => s.identityKey),
-              ),
-            )
+            .where(inArray(schema.playerProfiles.identityKey, lbKeys))
         : [];
       const lbPublicId = new Map(lbProfiles.map((p) => [p.identityKey, p.publicId]));
-      const lbRelations = await relationsFor(
-        ctx,
-        me,
-        stats.map((s) => s.identityKey),
-      );
+      const lbRelations = await relationsFor(ctx, me, lbKeys);
       return {
         rooms,
         leaderboard: stats.map((s) => ({
@@ -2541,6 +3483,25 @@ export const Actions = {
               ? ("me" as const)
               : (lbRelations.get(s.identityKey) ?? ("none" as const)),
         })),
+        dailyLeaderboard: dailyRows.map((s) => ({
+          name: s.name,
+          avatar: s.avatar,
+          avatarUrl: s.avatarKey ? (urls.get(s.avatarKey) ?? null) : null,
+          wins: s.wins,
+          games: s.games,
+          points: s.points,
+          publicId: lbPublicId.get(s.identityKey) ?? null,
+          relation:
+            s.identityKey === me
+              ? ("me" as const)
+              : (lbRelations.get(s.identityKey) ?? ("none" as const)),
+        })),
+        dailyMe: {
+          wins: myDaily?.wins ?? 0,
+          games: myDaily?.games ?? 0,
+          points: myDaily?.points ?? 0,
+          rank: myDailyRank,
+        },
         me: {
           wins: myStats?.wins ?? 0,
           games: myStats?.games ?? 0,
@@ -2601,6 +3562,9 @@ export const Actions = {
         wins: 0,
         unoArmed: false,
         unoSettled: false,
+        shareHandWithPlaced: false,
+      place: null,
+      roundPoints: 0,
       });
       const botCount = Math.min(args.bots, args.settings.maxPlayers - 1);
       for (let i = 0; i < botCount; i++) addBot(state);
@@ -2775,6 +3739,67 @@ export const Actions = {
       if (state.players.filter((p) => p.isBot || !p.left).length < 2)
         throw new Error("কমপক্ষে ২ জন লাগবে — কোড দিয়ে বন্ধু ডাকো");
       startRound(state);
+      await saveRoom(ctx, row, state);
+      return { room: await roomView(ctx, row, state, me) };
+    },
+  }),
+
+  voteRematch: defineAction({
+    description:
+      "Votes for (or withdraws a vote for) a rematch after a finished round. When a majority of the human players still at the table have voted, the next round starts immediately for everyone.",
+    request: z.object({ clientKey, code: codeInput }),
+    response: z.object({ room: roomViewSchema }),
+    async handler(ctx, args) {
+      const me = identityKey(ctx, args.clientKey);
+      const { row, state } = await loadRoom(ctx, args.code);
+      if (state.tournament)
+        throw new Error("টুর্নামেন্ট ম্যাচে rematch ভোট নেই — টুর্নামেন্ট পেজে ফিরে যাও");
+      if (state.phase !== "finished")
+        throw new Error("রাউন্ড শেষ হলেই rematch ভোট দেওয়া যাবে");
+      const seat = state.players.findIndex((pl) => pl.key === me);
+      const player = seat >= 0 ? state.players[seat] : undefined;
+      if (!player || player.isBot)
+        throw new Error("শুধু এই রুমের খেলোয়াড়রাই rematch ভোট দিতে পারবে");
+      if (player.left)
+        throw new Error("তুমি রুম ছেড়ে গিয়েছিলে — আগে আবার খেলায় ফিরো");
+      state.rematchVotes = Array.isArray(state.rematchVotes)
+        ? state.rematchVotes
+        : [];
+      if (state.rematchVotes.includes(seat)) {
+        state.rematchVotes = state.rematchVotes.filter((v) => v !== seat);
+      } else {
+        state.rematchVotes.push(seat);
+        const info = rematchInfo(state, me);
+        if (info.votes.length >= info.needed) {
+          if (state.players.filter((pl) => pl.isBot || !pl.left).length < 2)
+            throw new Error("কমপক্ষে ২ জন লাগবে — কোড দিয়ে বন্ধু ডাকো");
+          emit(
+            state,
+            "rematch",
+            `Rematch ভোট পাস (${info.votes.length}/${info.humanCount}) — আবার খেলা শুরু!`,
+            seat,
+            null,
+          );
+          startRound(state);
+        }
+      }
+      await saveRoom(ctx, row, state);
+      return { room: await roomView(ctx, row, state, me) };
+    },
+  }),
+
+  setShareHand: defineAction({
+    description:
+      "Grants or revokes the caller's permission for already-placed (finished, watch-only) players to see the caller's hand face-up while the caller keeps playing for the next place. Only the player themselves can change it; spectators never see the hand.",
+    request: z.object({ clientKey, code: codeInput, share: z.boolean() }),
+    response: z.object({ room: roomViewSchema }),
+    async handler(ctx, args) {
+      const me = identityKey(ctx, args.clientKey);
+      const { row, state } = await loadRoom(ctx, args.code);
+      const player = state.players.find((pl) => pl.key === me);
+      if (!player || player.isBot)
+        throw new Error("শুধু এই রুমের খেলোয়াড়ই নিজের কার্ড দেখার অনুমতি বদলাতে পারবে");
+      player.shareHandWithPlaced = args.share;
       await saveRoom(ctx, row, state);
       return { room: await roomView(ctx, row, state, me) };
     },
@@ -2964,8 +3989,9 @@ export const Actions = {
   }),
 
   sendReaction: defineAction({
-    description: "Sends a floating emoji reaction to the room.",
-    request: z.object({ clientKey, code: codeInput, emoji: z.enum(REACTIONS as [string, ...string[]]) }),
+    description:
+      "Sends a floating emoji reaction to the room; spectators also have their own extra emoji set (popcorn, peeking, gasping and friends).",
+    request: z.object({ clientKey, code: codeInput, emoji: z.enum(ALL_REACTIONS as [string, ...string[]]) }),
     response: z.object({ room: roomViewSchema }),
     async handler(ctx, args) {
       const me = identityKey(ctx, args.clientKey);
@@ -3017,13 +4043,14 @@ export const Actions = {
 
   sendVoice: defineAction({
     description:
-      "Sends a recorded voice message (max ~60 seconds) to the room chat; the audio is stored as a blob and played back from the chat bubble.",
+      "Sends a recorded voice message (max ~60 seconds) to the room chat, optionally with a voice effect (chipmunk, deep, robot or echo) that listeners hear at playback; the audio is stored as a blob and played back from the chat bubble or the gameplay-screen pop-up.",
     request: z.object({
       clientKey,
       code: codeInput,
       dataBase64: z.string().min(100).max(2_400_000),
       mimeType: z.enum(["audio/webm", "audio/mp4", "audio/ogg", "audio/mpeg"]),
       durationSec: z.number().min(0).max(65),
+      effect: z.enum(VOICE_EFFECTS).optional(),
     }),
     response: z.object({ room: roomViewSchema }),
     async handler(ctx, args) {
@@ -3080,7 +4107,11 @@ export const Actions = {
         name: sender.name,
         avatar: sender.avatar,
         avatarKey: sender.avatarKey ?? null,
-        text: JSON.stringify({ k: key, d: Math.round(args.durationSec * 10) / 10 }),
+        text: JSON.stringify({
+          k: key,
+          d: Math.round(args.durationSec * 10) / 10,
+          e: args.effect ?? "normal",
+        }),
         kind: "voice",
       });
       ctx.invalidateQueries();
@@ -3133,6 +4164,16 @@ export const Actions = {
         .update(schema.playerProfiles)
         .set({ avatarKey: key, updatedAt: new Date() })
         .where(eq(schema.playerProfiles.identityKey, me));
+      // Leaderboards read the photo from stats rows: update them now or
+      // the new photo would not show there until after the next game.
+      await db0
+        .update(schema.playerStats)
+        .set({ avatarKey: key, updatedAt: new Date() })
+        .where(eq(schema.playerStats.identityKey, me));
+      await db0
+        .update(schema.dailyStats)
+        .set({ avatarKey: key, updatedAt: new Date() })
+        .where(eq(schema.dailyStats.identityKey, me));
       let room: RoomView | null = null;
       if (args.code) {
         const loaded = await loadRoom(ctx, args.code);
@@ -3171,6 +4212,10 @@ export const Actions = {
         .update(schema.playerStats)
         .set({ avatarKey: null, updatedAt: new Date() })
         .where(eq(schema.playerStats.identityKey, me));
+      await db
+        .update(schema.dailyStats)
+        .set({ avatarKey: null, updatedAt: new Date() })
+        .where(eq(schema.dailyStats.identityKey, me));
       // Old chat bubbles carry their own avatarKey copy — clear those
       // too, or the deleted photo kept showing in every room's chat.
       await db
@@ -3558,16 +4603,22 @@ export const Actions = {
           payload: args.payload,
         })
         .returning();
-      // Prune stale signals for this room.
-      await db
-        .delete(schema.voiceSignals)
-        .where(
-          and(
-            eq(schema.voiceSignals.roomCode, row.code),
-            lt(schema.voiceSignals.createdAt, new Date(Date.now() - 5 * 60 * 1000)),
-          ),
-        );
-      return { ok: true, id: inserted[0]?.id ?? 0 };
+      // Prune stale signals for this room — but not on every presence
+      // heartbeat (one delete scan per player every 3s was pure load on
+      // the free server and delayed real signaling). Setup traffic and
+      // every 50th row keep the table trimmed.
+      const insertedId = inserted[0]?.id ?? 0;
+      if (args.kind !== "presence" || insertedId % 50 === 0) {
+        await db
+          .delete(schema.voiceSignals)
+          .where(
+            and(
+              eq(schema.voiceSignals.roomCode, row.code),
+              lt(schema.voiceSignals.createdAt, new Date(Date.now() - 5 * 60 * 1000)),
+            ),
+          );
+      }
+      return { ok: true, id: insertedId };
     },
   }),
 
@@ -3603,17 +4654,31 @@ export const Actions = {
       const { row, state } = await loadRoom(ctx, args.code);
       const seat = voiceSeatFor(state, me);
       const db = ctx.db<typeof schema>();
-      const rows = await db
-        .select()
-        .from(schema.voiceSignals)
-        .where(
-          and(
-            eq(schema.voiceSignals.roomCode, row.code),
-            gt(schema.voiceSignals.id, args.sinceId),
-          ),
-        )
-        .orderBy(schema.voiceSignals.id)
-        .limit(200);
+      // Filter in SQL, not after fetching: the old query took the oldest
+      // 200 rows after sinceId — presence heartbeats included — so a
+      // client that fell behind (background tab, slow net) waited many
+      // polls while real offers/answers/ICE sat buried behind hundreds
+      // of heartbeats. Presence is read from the room view, never here.
+      const rows =
+        seat < 0
+          ? []
+          : await db
+              .select()
+              .from(schema.voiceSignals)
+              .where(
+                and(
+                  eq(schema.voiceSignals.roomCode, row.code),
+                  gt(schema.voiceSignals.id, args.sinceId),
+                  ne(schema.voiceSignals.kind, "presence"),
+                  ne(schema.voiceSignals.fromSeat, seat),
+                  or(
+                    eq(schema.voiceSignals.toSeat, seat),
+                    eq(schema.voiceSignals.kind, "leave"),
+                  ),
+                ),
+              )
+              .orderBy(schema.voiceSignals.id)
+              .limit(200);
       const latestRows = await db
         .select({ id: schema.voiceSignals.id })
         .from(schema.voiceSignals)
@@ -3716,6 +4781,60 @@ export const Actions = {
     },
   }),
 
+  saveFcmToken: defineAction({
+    description:
+      "Saves the Android app's FCM registration token so friend invites notify the phone even when the game is closed.",
+    request: z.object({
+      clientKey,
+      token: z.string().trim().min(20).max(512).regex(/^[A-Za-z0-9_\-:.]+$/),
+    }),
+    response: z.object({ ok: z.boolean() }),
+    async handler(ctx, args) {
+      const me = identityKey(ctx, args.clientKey);
+      const db = ctx.db<typeof schema>();
+      const existing = await db
+        .select()
+        .from(schema.fcmTokens)
+        .where(eq(schema.fcmTokens.token, args.token))
+        .limit(1);
+      if (existing[0]) {
+        await db
+          .update(schema.fcmTokens)
+          .set({ identityKey: me, updatedAt: new Date() })
+          .where(eq(schema.fcmTokens.id, existing[0].id));
+      } else {
+        await db.insert(schema.fcmTokens).values({
+          identityKey: me,
+          token: args.token,
+          platform: "android",
+        });
+      }
+      return { ok: true };
+    },
+  }),
+
+  removeFcmToken: defineAction({
+    description: "Removes the Android app's FCM registration token.",
+    request: z.object({
+      clientKey,
+      token: z.string().trim().min(20).max(512),
+    }),
+    response: z.object({ ok: z.boolean() }),
+    async handler(ctx, args) {
+      const me = identityKey(ctx, args.clientKey);
+      const db = ctx.db<typeof schema>();
+      await db
+        .delete(schema.fcmTokens)
+        .where(
+          and(
+            eq(schema.fcmTokens.identityKey, me),
+            eq(schema.fcmTokens.token, args.token),
+          ),
+        );
+      return { ok: true };
+    },
+  }),
+
   getFriends: defineAction({
     description:
       "Registers/refreshes the caller's player profile (presence heartbeat) and returns friends, incoming/outgoing friend requests, and pending game invites.",
@@ -3724,9 +4843,30 @@ export const Actions = {
       name: nameInput,
       avatar: avatarInput,
       avatarKey: avatarKeyInput,
+      // This device's connection feels slow (poll latency / network
+      // type): stored so the table can badge this player's photo.
+      netSlow: z.boolean().optional(),
+      // Friends this device remembers. After a server database wipe the
+      // list re-links itself from both phones' backups — the friend
+      // list must never come back empty just because the server
+      // restarted. Optional so older clients keep working.
+      savedFriends: z
+        .array(
+          z.object({
+            publicId: z.string().trim().min(4).max(20),
+            name: z.string().trim().min(1).max(24),
+            avatar: z.string().min(1).max(8),
+          }),
+        )
+        .max(100)
+        .optional(),
     }),
     response: z.object({
       myPublicId: z.string(),
+      // Caller's current photo, so an expired local URL refreshes and a
+      // photo set on another device appears here too.
+      myAvatarKey: z.string().nullable(),
+      myAvatarUrl: z.string().nullable(),
       friends: z.array(friendPersonSchema),
       incomingRequests: z.array(friendPersonSchema),
       outgoingRequests: z.array(friendPersonSchema),
@@ -3751,6 +4891,13 @@ export const Actions = {
         args.avatar,
         await validAvatarKey(ctx, args.avatarKey),
       );
+      if (typeof args.netSlow === "boolean") {
+        await db
+          .update(schema.playerProfiles)
+          .set({ netSlow: args.netSlow ? 1 : 0, netAt: new Date() })
+          .where(eq(schema.playerProfiles.identityKey, me));
+      }
+      await restoreSavedFriends(ctx, me, myProfile, args.savedFriends ?? []);
       const rows = await db
         .select()
         .from(schema.friendships)
@@ -3781,10 +4928,11 @@ export const Actions = {
           )
           .filter((p): p is ProfileRow => !!p);
       const friends = await friendPeople(ctx, pick((r) => r.status === "accepted"));
-      friends.sort(
-        (a, b) =>
-          Number(b.online) - Number(a.online) || b.lastSeenAt - a.lastSeenAt,
-      );
+      // Available first (online, not in a game — ready to invite),
+      // then friends mid-game, then offline by last seen.
+      const rank = (p: FriendPerson) =>
+        p.online && !p.inGame ? 0 : p.inGame ? 1 : 2;
+      friends.sort((a, b) => rank(a) - rank(b) || b.lastSeenAt - a.lastSeenAt);
       const incomingRequests = await friendPeople(
         ctx,
         pick((r) => r.status === "pending" && r.addresseeKey === me),
@@ -3852,8 +5000,13 @@ export const Actions = {
           expiresAt: inv.expiresAt.getTime(),
         });
       }
+      const myAvatarUrls = await avatarUrls(ctx, [myProfile.avatarKey]);
       return {
         myPublicId: myProfile.publicId,
+        myAvatarKey: myProfile.avatarKey ?? null,
+        myAvatarUrl: myProfile.avatarKey
+          ? (myAvatarUrls.get(myProfile.avatarKey) ?? null)
+          : null,
         friends,
         incomingRequests,
         outgoingRequests,
@@ -3885,6 +5038,9 @@ export const Actions = {
         .where(
           and(
             ne(schema.playerProfiles.identityKey, me),
+            // Saved-friend placeholders are not real, findable players
+            // until their owner returns and claims the ID.
+            not(like(schema.playerProfiles.identityKey, `${SAVED_PLACEHOLDER_PREFIX}%`)),
             // Name substring, or the exact player ID a friend shared —
             // duplicate names are common, the ID is unambiguous.
             or(
@@ -4190,6 +5346,242 @@ export const Actions = {
         .where(eq(schema.gameInvites.id, inv.id));
       ctx.invalidateQueries();
       return joined;
+    },
+  }),
+
+  // ---------------------------------------------------------- private chat
+  // 1-to-1 chat between accepted friends only. The client addresses a
+  // friend by publicId; identity keys never leave the server.
+
+  getPrivateChats: defineAction({
+    description:
+      "Lists private-chat threads with accepted friends: last message and unread count per friend, so the friends list can show chat badges.",
+    request: z.object({ clientKey }),
+    response: z.object({
+      threads: z.array(
+        z.object({
+          publicId: z.string(),
+          lastText: z.string().nullable(),
+          lastAt: z.number().nullable(),
+          unread: z.number(),
+        }),
+      ),
+      totalUnread: z.number(),
+    }),
+    async handler(ctx, args) {
+      const me = identityKey(ctx, args.clientKey);
+      const db = ctx.db<typeof schema>();
+      const rows = await db
+        .select()
+        .from(schema.privateMessages)
+        .where(
+          or(
+            eq(schema.privateMessages.fromKey, me),
+            eq(schema.privateMessages.toKey, me),
+          ),
+        )
+        .orderBy(desc(schema.privateMessages.id))
+        .limit(500);
+      // Unread badges must not depend on the 500-row window above: an
+      // older unread message fell out of it and the badge silently
+      // vanished. Count unread separately (it stays small by nature).
+      const unreadRows = await db
+        .select()
+        .from(schema.privateMessages)
+        .where(
+          and(
+            eq(schema.privateMessages.toKey, me),
+            sql`${schema.privateMessages.readAt} IS NULL`,
+          ),
+        )
+        .orderBy(desc(schema.privateMessages.id))
+        .limit(2000);
+      const otherKeys = [
+        ...new Set([
+          ...rows.map((r) => (r.fromKey === me ? r.toKey : r.fromKey)),
+          ...unreadRows.map((r) => r.fromKey),
+        ]),
+      ];
+      const profiles = otherKeys.length
+        ? await db
+            .select()
+            .from(schema.playerProfiles)
+            .where(inArray(schema.playerProfiles.identityKey, otherKeys))
+        : [];
+      const publicIdByKey = new Map(
+        profiles.map((pr) => [pr.identityKey, pr.publicId]),
+      );
+      const byOther = new Map<
+        string,
+        { publicId: string; lastText: string; lastAt: number; unread: number }
+      >();
+      for (const r of rows) {
+        const other = r.fromKey === me ? r.toKey : r.fromKey;
+        const publicId = publicIdByKey.get(other);
+        if (!publicId) continue;
+        let thread = byOther.get(other);
+        if (!thread) {
+          thread = {
+            publicId,
+            lastText: r.text,
+            lastAt: r.createdAt.getTime(),
+            unread: 0,
+          };
+          byOther.set(other, thread);
+        }
+      }
+      for (const r of unreadRows) {
+        const publicId = publicIdByKey.get(r.fromKey);
+        if (!publicId) continue;
+        let thread = byOther.get(r.fromKey);
+        if (!thread) {
+          thread = {
+            publicId,
+            lastText: r.text,
+            lastAt: r.createdAt.getTime(),
+            unread: 0,
+          };
+          byOther.set(r.fromKey, thread);
+        }
+        thread.unread += 1;
+      }
+      const threads = [...byOther.values()].sort((a, b) => b.lastAt - a.lastAt);
+      return {
+        threads,
+        totalUnread: threads.reduce((sum, t) => sum + t.unread, 0),
+      };
+    },
+  }),
+
+  getPrivateChat: defineAction({
+    description:
+      "Returns the private message history with one accepted friend (latest 80) and marks their messages as read.",
+    request: z.object({
+      clientKey,
+      publicId: z.string().min(4).max(20),
+    }),
+    response: z.object({
+      friend: friendPersonSchema,
+      messages: z.array(
+        z.object({
+          id: z.number(),
+          text: z.string(),
+          mine: z.boolean(),
+          at: z.number(),
+        }),
+      ),
+    }),
+    async handler(ctx, args) {
+      const me = identityKey(ctx, args.clientKey);
+      const target = await profileByPublicId(ctx, args.publicId);
+      const relations = await relationsFor(ctx, me, [target.identityKey]);
+      if (relations.get(target.identityKey) !== "friend")
+        throw new Error("শুধু বন্ধুর সাথেই private chat করা যাবে — আগে বন্ধু যোগ করো");
+      const db = ctx.db<typeof schema>();
+      await db
+        .update(schema.privateMessages)
+        .set({ readAt: new Date() })
+        .where(
+          and(
+            eq(schema.privateMessages.fromKey, target.identityKey),
+            eq(schema.privateMessages.toKey, me),
+          ),
+        );
+      const rows = await db
+        .select()
+        .from(schema.privateMessages)
+        .where(
+          or(
+            and(
+              eq(schema.privateMessages.fromKey, me),
+              eq(schema.privateMessages.toKey, target.identityKey),
+            ),
+            and(
+              eq(schema.privateMessages.fromKey, target.identityKey),
+              eq(schema.privateMessages.toKey, me),
+            ),
+          ),
+        )
+        .orderBy(desc(schema.privateMessages.id))
+        .limit(80);
+      const [friend] = await friendPeople(ctx, [target]);
+      if (!friend) throw new Error("এই খেলোয়াড়কে পাওয়া গেল না");
+      ctx.invalidateQueries();
+      return {
+        friend,
+        messages: rows
+          .reverse()
+          .map((r) => ({
+            id: r.id,
+            text: r.text,
+            mine: r.fromKey === me,
+            at: r.createdAt.getTime(),
+          })),
+      };
+    },
+  }),
+
+  sendPrivateChat: defineAction({
+    description:
+      "Sends a private message to an accepted friend. If the friend is offline, a phone notification carries the message.",
+    request: z.object({
+      clientKey,
+      publicId: z.string().min(4).max(20),
+      text: z.string().trim().min(1).max(500),
+    }),
+    response: z.object({
+      message: z.object({
+        id: z.number(),
+        text: z.string(),
+        mine: z.boolean(),
+        at: z.number(),
+      }),
+    }),
+    async handler(ctx, args) {
+      const me = identityKey(ctx, args.clientKey);
+      const target = await profileByPublicId(ctx, args.publicId);
+      const relations = await relationsFor(ctx, me, [target.identityKey]);
+      if (relations.get(target.identityKey) !== "friend")
+        throw new Error("শুধু বন্ধুকেই private message পাঠানো যাবে — আগে বন্ধু যোগ করো");
+      const db = ctx.db<typeof schema>();
+      const last = await db
+        .select({ createdAt: schema.privateMessages.createdAt })
+        .from(schema.privateMessages)
+        .where(eq(schema.privateMessages.fromKey, me))
+        .orderBy(desc(schema.privateMessages.id))
+        .limit(1);
+      if (last[0] && Date.now() - last[0].createdAt.getTime() < 300)
+        throw new Error("একটু ধীরে — পরেরটা এক সেকেন্ড পরে পাঠাও");
+      const inserted = await db
+        .insert(schema.privateMessages)
+        .values({ fromKey: me, toKey: target.identityKey, text: args.text })
+        .returning();
+      const row = inserted[0];
+      if (!row) throw new Error("মেসেজ পাঠানো গেল না, আবার চেষ্টা করো");
+      ctx.invalidateQueries();
+      // Closed-app notification only when the friend is actually away —
+      // no push spam while they are looking at the game.
+      if (Date.now() - target.lastSeenAt.getTime() > 60_000) {
+        const myProfiles = await db
+          .select()
+          .from(schema.playerProfiles)
+          .where(eq(schema.playerProfiles.identityKey, me))
+          .limit(1);
+        const myName = myProfiles[0]?.name ?? "বন্ধু";
+        await sendPushToUser(ctx, target.identityKey, {
+          title: `💬 ${myName}`,
+          body: args.text.slice(0, 120),
+          inviteId: null,
+        });
+      }
+      return {
+        message: {
+          id: row.id,
+          text: row.text,
+          mine: true,
+          at: row.createdAt.getTime(),
+        },
+      };
     },
   }),
 } satisfies ActionsModule;

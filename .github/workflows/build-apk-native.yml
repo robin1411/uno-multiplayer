@@ -1,0 +1,94 @@
+name: Build APK Native
+on:
+  workflow_dispatch:
+  push:
+    paths: ['.github/workflows/build-apk-native.yml']
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: {distribution: temurin, java-version: '17'}
+      - uses: gradle/actions/setup-gradle@v4
+        with: {gradle-version: '8.7'}
+      - name: Stable debug keystore and SHA-1
+        env: {GH_TOKEN: "${{ github.token }}"}
+        run: |
+          if gh release download keystore-v1 -p debug.keystore -O debug.keystore --clobber 2>/dev/null; then echo reused; else keytool -genkeypair -v -keystore debug.keystore -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 10000 -storepass android -keypass android -dname "CN=Android Debug,O=Android,C=US"; gh release create keystore-v1 debug.keystore --title "Stable debug keystore" --notes "Reused so SHA-1 stays stable" || gh release upload keystore-v1 debug.keystore --clobber; fi
+          keytool -list -v -keystore debug.keystore -alias androiddebugkey -storepass android | tee keystore.txt
+          grep -E 'SHA1:|SHA-1:' keystore.txt | head -1 | tee sha1.txt
+          echo "## APK signing SHA-1" >> $GITHUB_STEP_SUMMARY; cat sha1.txt >> $GITHUB_STEP_SUMMARY
+      - name: Generate Android app with native bridges
+        run: |
+          mkdir -p android/app/src/main/java/com/robin1411/unomultiplayer android/app/src/main/res/mipmap-xxxhdpi
+          ICON=$(ls public/icons/*.png 2>/dev/null | head -1); [ -n "$ICON" ] && cp "$ICON" android/app/src/main/res/mipmap-xxxhdpi/ic_launcher.png && cp "$ICON" android/app/src/main/res/mipmap-xxxhdpi/ic_launcher_round.png || true
+          cat > android/settings.gradle <<'EOF'
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositories { google(); mavenCentral() } }
+          rootProject.name='uno-multiplayer'; include ':app'
+          EOF
+          cat > android/build.gradle <<'EOF'
+          plugins { id 'com.android.application' version '8.5.2' apply false }
+          EOF
+          cat > android/app/build.gradle <<'EOF'
+          plugins { id 'com.android.application' }
+          android { namespace 'com.robin1411.unomultiplayer'; compileSdk 34
+            defaultConfig { applicationId 'com.robin1411.unomultiplayer'; minSdk 24; targetSdk 34; versionCode 10; versionName '2.0' }
+            signingConfigs { debug { storeFile file('../../debug.keystore'); storePassword 'android'; keyAlias 'androiddebugkey'; keyPassword 'android' } }
+            buildTypes { debug { signingConfig signingConfigs.debug } } }
+          dependencies { implementation 'com.google.android.gms:play-services-auth:21.2.0' }
+          EOF
+          cat > android/app/src/main/AndroidManifest.xml <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+           <uses-permission android:name="android.permission.INTERNET"/><uses-permission android:name="android.permission.RECORD_AUDIO"/><uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS"/><uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
+           <application android:label="UNO Multiplayer" android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher_round" android:theme="@android:style/Theme.Material.NoActionBar">
+            <activity android:name=".MainActivity" android:exported="true" android:configChanges="orientation|screenSize|keyboardHidden">
+             <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter></activity>
+           </application></manifest>
+          EOF
+          cat > android/app/src/main/java/com/robin1411/unomultiplayer/MainActivity.java <<'EOF'
+          package com.robin1411.unomultiplayer;
+          import android.*; import android.app.Activity; import android.content.*; import android.content.pm.PackageManager; import android.net.Uri; import android.os.Bundle; import android.util.Base64; import android.webkit.*;
+          import com.google.android.gms.auth.api.signin.*; import com.google.android.gms.common.api.ApiException; import com.google.android.gms.tasks.Task;
+          import java.io.*;
+          public class MainActivity extends Activity {
+           WebView web; ValueCallback<Uri[]> fileCb; PermissionRequest micReq;
+           public class Bridge {
+            @JavascriptInterface public void googleSignIn(){ runOnUiThread(()->{ GoogleSignInOptions o=new GoogleSignInOptions.Builder(GoogleSignInOptions.DEFAULT_SIGN_IN).requestEmail().requestProfile().build(); startActivityForResult(GoogleSignIn.getClient(MainActivity.this,o).getSignInIntent(),2002); }); }
+            @JavascriptInterface public void gmailSignIn(){ googleSignIn(); }
+            @JavascriptInterface public void pickPhoto(){ runOnUiThread(()->{ Intent i=new Intent(Intent.ACTION_GET_CONTENT); i.setType("image/*"); i.addCategory(Intent.CATEGORY_OPENABLE); startActivityForResult(Intent.createChooser(i,"Choose photo"),2003); }); }
+            @JavascriptInterface public boolean isNative(){ return true; }
+           }
+           boolean hasMic(){ return checkSelfPermission(Manifest.permission.RECORD_AUDIO)==PackageManager.PERMISSION_GRANTED; }
+           void js(String s){ runOnUiThread(()->web.evaluateJavascript(s,null)); }
+           String q(String s){ return s==null?"null":"'"+s.replace("\\","\\\\").replace("'","\\'").replace("\n"," ")+"'"; }
+           @Override protected void onCreate(Bundle b){ super.onCreate(b); if(!hasMic()) requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO},1001);
+            web=new WebView(this); WebSettings s=web.getSettings(); s.setJavaScriptEnabled(true); s.setDomStorageEnabled(true); s.setMediaPlaybackRequiresUserGesture(false); s.setAllowFileAccess(true);
+            web.addJavascriptInterface(new Bridge(),"AndroidBridge"); web.addJavascriptInterface(new Bridge(),"Android");
+            web.setWebViewClient(new WebViewClient());
+            web.setWebChromeClient(new WebChromeClient(){
+             public void onPermissionRequest(PermissionRequest r){ runOnUiThread(()->{ if(hasMic()) r.grant(r.getResources()); else {micReq=r; requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO},1001);} }); }
+             public boolean onShowFileChooser(WebView v,ValueCallback<Uri[]> cb,FileChooserParams p){ if(fileCb!=null) fileCb.onReceiveValue(null); fileCb=cb; try{ startActivityForResult(p.createIntent(),2001); return true; }catch(Exception e){ fileCb=null; return false; } }
+            });
+            setContentView(web); web.loadUrl("https://uno-multiplayer-fimr.onrender.com/"); }
+           @Override protected void onActivityResult(int req,int res,Intent data){ super.onActivityResult(req,res,data);
+            if(req==2001){ Uri[] r=null; if(res==RESULT_OK&&data!=null){ if(data.getClipData()!=null){ r=new Uri[data.getClipData().getItemCount()]; for(int i=0;i<r.length;i++) r[i]=data.getClipData().getItemAt(i).getUri(); } else if(data.getData()!=null) r=new Uri[]{data.getData()}; } if(fileCb!=null){fileCb.onReceiveValue(r); fileCb=null;} }
+            else if(req==2003&&res==RESULT_OK&&data!=null&&data.getData()!=null){ new Thread(()->{ try{ InputStream in=getContentResolver().openInputStream(data.getData()); ByteArrayOutputStream o=new ByteArrayOutputStream(); byte[] buf=new byte[8192]; int n; while((n=in.read(buf))>0)o.write(buf,0,n); String d="data:image/jpeg;base64,"+Base64.encodeToString(o.toByteArray(),Base64.NO_WRAP); js("window.onNativePhoto&&window.onNativePhoto("+q(d)+");document.dispatchEvent(new CustomEvent('native-photo',{detail:"+q(d)+"}))"); }catch(Exception e){} }).start(); }
+            else if(req==2002){ Task<GoogleSignInAccount> t=GoogleSignIn.getSignedInAccountFromIntent(data); try{ GoogleSignInAccount a=t.getResult(ApiException.class); String payload="{email:"+q(a.getEmail())+",name:"+q(a.getDisplayName())+",photo:"+q(a.getPhotoUrl()==null?null:a.getPhotoUrl().toString())+",id:"+q(a.getId())+"}"; js("window.onNativeGoogleSignIn&&window.onNativeGoogleSignIn("+payload+");window.onGmailSignIn&&window.onGmailSignIn("+payload+");document.dispatchEvent(new CustomEvent('native-google-signin',{detail:"+payload+"}))"); }catch(Exception e){ js("window.onNativeGoogleSignInError&&window.onNativeGoogleSignInError("+q(String.valueOf(e.getMessage()))+")"); } }
+           }
+           @Override public void onRequestPermissionsResult(int c,String[] p,int[] g){ super.onRequestPermissionsResult(c,p,g); if(c==1001&&micReq!=null){ if(hasMic())micReq.grant(micReq.getResources()); else micReq.deny(); micReq=null; } }
+           @Override public void onBackPressed(){ if(web==null){super.onBackPressed();return;} web.evaluateJavascript("(function(){try{if(window.__unoBack)return !!window.__unoBack();var e=new Event('uno-back',{cancelable:true});document.dispatchEvent(e);return e.defaultPrevented;}catch(x){return false}})()",v->{ if(!"true".equals(v)){ if(web.canGoBack())web.goBack(); else finish(); } }); }
+          }
+          EOF
+      - name: Build APK
+        run: python3 android-fcm-patch.py && cd android && gradle assembleDebug --no-daemon
+      - name: Publish APK
+        env: {GH_TOKEN: "${{ github.token }}"}
+        run: |
+          cp android/app/build/outputs/apk/debug/app-debug.apk uno-multiplayer.apk
+          printf 'Native photo file chooser, back bridge, Gmail/Google sign-in bridge.\nPackage: com.robin1411.unomultiplayer\n' > notes.txt; cat sha1.txt >> notes.txt
+          gh release create "apk-native-${{ github.run_number }}" uno-multiplayer.apk sha1.txt --title "UNO Multiplayer APK native ${{ github.run_number }}" --notes-file notes.txt

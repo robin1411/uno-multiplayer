@@ -1409,29 +1409,84 @@ async function roomView(
   me: string,
 ): Promise<RoomView> {
   const db = ctx.db<typeof schema>();
+  const mySeat = state.players.findIndex((p) => p.key === me);
+  const mePlayer = mySeat >= 0 ? state.players[mySeat] : undefined;
+  const isSpectator = state.spectators.some((s) => s.key === me);
+  const myTurn = state.phase === "playing" && mySeat === state.turn;
+  // Only a placed player (finished, watch-only) may ever receive another
+  // player's cards, and only from a still-playing player who granted
+  // permission (bots always allow it). Spectators and players still in
+  // the round never see anyone else's hand.
+  const callerPlaced =
+    state.phase === "playing" && !!mePlayer && (mePlayer.place ?? null) !== null;
+  const humanKeys = [
+    ...state.players.filter((p) => !p.isBot).map((p) => p.key),
+    ...state.spectators.map((s) => s.key),
+  ];
+  // Every poll and every move answer runs through here, so these queries
+  // run in parallel instead of one after another — six sequential round
+  // trips to the DB were a visible slice of each move's delay.
   // Chat shows player messages only; legacy "system" rows (old server
   // announcements) are excluded so they never reappear in the chat box.
   // Reactions are fetched separately with their own small quota: in one
   // shared 60-row window a burst of emoji reactions pushed the actual
   // chat/voice history out of the drawer.
-  const chatMsgs = await db
-    .select()
-    .from(schema.messages)
-    .where(
-      and(
-        eq(schema.messages.roomId, row.id),
-        ne(schema.messages.kind, "system"),
-        ne(schema.messages.kind, "reaction"),
-      ),
-    )
-    .orderBy(desc(schema.messages.id))
-    .limit(60);
-  const reactionMsgs = await db
-    .select()
-    .from(schema.messages)
-    .where(and(eq(schema.messages.roomId, row.id), eq(schema.messages.kind, "reaction")))
-    .orderBy(desc(schema.messages.id))
-    .limit(20);
+  // Voice presence: ICE/offer traffic must never push a heartbeat out of
+  // the window (that made connected players vanish from the voice bar).
+  // 95s window: a backgrounded phone tab/WebView can throttle timers to
+  // about once a minute, and the old 35s window made a still-connected
+  // player vanish — peers then tore the call down and voice cut out.
+  // A real exit still sends an explicit leave, which wins immediately.
+  const [chatMsgs, reactionMsgs, statRows, profileRows, relationByKey, voiceRows] =
+    await Promise.all([
+      db
+        .select()
+        .from(schema.messages)
+        .where(
+          and(
+            eq(schema.messages.roomId, row.id),
+            ne(schema.messages.kind, "system"),
+            ne(schema.messages.kind, "reaction"),
+          ),
+        )
+        .orderBy(desc(schema.messages.id))
+        .limit(60),
+      db
+        .select()
+        .from(schema.messages)
+        .where(and(eq(schema.messages.roomId, row.id), eq(schema.messages.kind, "reaction")))
+        .orderBy(desc(schema.messages.id))
+        .limit(20),
+      humanKeys.length
+        ? db
+            .select()
+            .from(schema.playerStats)
+            .where(inArray(schema.playerStats.identityKey, humanKeys))
+        : Promise.resolve([]),
+      humanKeys.length
+        ? db
+            .select()
+            .from(schema.playerProfiles)
+            .where(inArray(schema.playerProfiles.identityKey, humanKeys))
+        : Promise.resolve([]),
+      relationsFor(ctx, me, humanKeys),
+      db
+        .select({
+          fromSeat: schema.voiceSignals.fromSeat,
+          kind: schema.voiceSignals.kind,
+          payload: schema.voiceSignals.payload,
+        })
+        .from(schema.voiceSignals)
+        .where(
+          and(
+            eq(schema.voiceSignals.roomCode, row.code),
+            inArray(schema.voiceSignals.kind, ["presence", "leave"]),
+            gt(schema.voiceSignals.createdAt, new Date(Date.now() - 95000)),
+          ),
+        )
+        .orderBy(desc(schema.voiceSignals.id))
+        .limit(200),
+    ]);
   const msgs = [...chatMsgs, ...reactionMsgs].sort((a, b) => b.id - a.id);
   // Voice messages store {"k": blobKey, "d": seconds, "e": effect} as text.
   const voiceMeta = new Map<
@@ -1461,33 +1516,7 @@ async function roomView(
     ...[...voiceMeta.values()].map((v) => v.key),
   ]);
   const urlFor = (key: string | null | undefined) => (key ? (urls.get(key) ?? null) : null);
-  const mySeat = state.players.findIndex((p) => p.key === me);
-  const mePlayer = mySeat >= 0 ? state.players[mySeat] : undefined;
-  const isSpectator = state.spectators.some((s) => s.key === me);
-  const myTurn = state.phase === "playing" && mySeat === state.turn;
-  // Only a placed player (finished, watch-only) may ever receive another
-  // player's cards, and only from a still-playing player who granted
-  // permission (bots always allow it). Spectators and players still in
-  // the round never see anyone else's hand.
-  const callerPlaced =
-    state.phase === "playing" && !!mePlayer && (mePlayer.place ?? null) !== null;
-  const humanKeys = [
-    ...state.players.filter((p) => !p.isBot).map((p) => p.key),
-    ...state.spectators.map((s) => s.key),
-  ];
-  const statRows = humanKeys.length
-    ? await db
-        .select()
-        .from(schema.playerStats)
-        .where(inArray(schema.playerStats.identityKey, humanKeys))
-    : [];
   const statsByKey = new Map(statRows.map((r) => [r.identityKey, publicStats(r)]));
-  const profileRows = humanKeys.length
-    ? await db
-        .select()
-        .from(schema.playerProfiles)
-        .where(inArray(schema.playerProfiles.identityKey, humanKeys))
-    : [];
   const publicIdByKey = new Map(profileRows.map((r) => [r.identityKey, r.publicId]));
   const netSlowByKey = new Map(
     profileRows.map((r) => [
@@ -1495,29 +1524,6 @@ async function roomView(
       !!r.netSlow && !!r.netAt && Date.now() - r.netAt.getTime() < 20000,
     ]),
   );
-  const relationByKey = await relationsFor(ctx, me, humanKeys);
-  // Presence only: ICE/offer traffic must never push a heartbeat out of
-  // the window (that made connected players vanish from the voice bar).
-  // 95s window: a backgrounded phone tab/WebView can throttle timers to
-  // about once a minute, and the old 35s window made a still-connected
-  // player vanish — peers then tore the call down and voice cut out.
-  // A real exit still sends an explicit leave, which wins immediately.
-  const voiceRows = await db
-    .select({
-      fromSeat: schema.voiceSignals.fromSeat,
-      kind: schema.voiceSignals.kind,
-      payload: schema.voiceSignals.payload,
-    })
-    .from(schema.voiceSignals)
-    .where(
-      and(
-        eq(schema.voiceSignals.roomCode, row.code),
-        inArray(schema.voiceSignals.kind, ["presence", "leave"]),
-        gt(schema.voiceSignals.createdAt, new Date(Date.now() - 95000)),
-      ),
-    )
-    .orderBy(desc(schema.voiceSignals.id))
-    .limit(400);
   const voiceBySeat = new Map<
     number,
     { seat: number; muted: boolean; listenOnly: boolean }
@@ -2685,6 +2691,286 @@ async function sendPushToUser(
     sendWebPushToUser(ctx, identityKey, payload),
     sendFcmToUser(ctx, identityKey, payload),
   ]);
+}
+
+// ------------------------------------------------------- Google account
+// Optional Gmail sign-in so one player's data (stats, friends,
+// profile, photo) follows them across devices. The client obtains a
+// Google ID token (Google Identity Services in a browser/PWA, or the
+// Android app's native sign-in handing the token to the page); this
+// server verifies it properly — RS256 signature against Google's
+// JWKS, issuer, audience (our OAuth client ID) and expiry — and only
+// then links/returns the game identity that Google account owns.
+// No password, no client secret, and the token is never stored.
+// The OAuth client ID is injected by the standalone server from its
+// GOOGLE_CLIENT_ID env var (see render-deploy/README.md); without it
+// (Muse Space, where the viewer is already signed in) account
+// sign-in reports itself unconfigured and guest play is unchanged.
+
+function googleClientId(ctx: Ctx): string | null {
+  const raw = (ctx as { googleClientId?: unknown }).googleClientId;
+  if (typeof raw !== "string") return null;
+  const value = raw.trim();
+  return /^[0-9]+-[a-z0-9]+\.apps\.googleusercontent\.com$/.test(value)
+    ? value
+    : null;
+}
+
+interface GoogleClaims {
+  sub: string;
+  email: string;
+  name: string;
+  picture: string | null;
+}
+
+let googleJwksCache: { keys: Record<string, unknown>[]; expiresAt: number } | null =
+  null;
+
+async function verifyGoogleIdToken(
+  idToken: string,
+  clientId: string,
+): Promise<GoogleClaims> {
+  const fail = () => {
+    throw new Error("Gmail দিয়ে ঢোকা গেল না — আবার চেষ্টা করো");
+  };
+  const parts = idToken.split(".");
+  if (parts.length !== 3) fail();
+  const [headerPart, payloadPart, signaturePart] = parts as [string, string, string];
+  let header: { alg?: unknown; kid?: unknown };
+  let payload: Record<string, unknown>;
+  try {
+    header = JSON.parse(new TextDecoder().decode(b64urlDecode(headerPart)));
+    payload = JSON.parse(new TextDecoder().decode(b64urlDecode(payloadPart)));
+  } catch {
+    fail();
+    throw new Error("unreachable");
+  }
+  if (header.alg !== "RS256" || typeof header.kid !== "string") fail();
+
+  if (!googleJwksCache || googleJwksCache.expiresAt < Date.now()) {
+    const response = await fetch("https://www.googleapis.com/oauth2/v3/certs", {
+      signal: AbortSignal.timeout(5000),
+    }).catch(() => null);
+    if (!response?.ok) fail();
+    const data = (await response!.json().catch(() => null)) as {
+      keys?: Record<string, unknown>[];
+    } | null;
+    if (!data?.keys?.length) fail();
+    googleJwksCache = { keys: data!.keys!, expiresAt: Date.now() + 60 * 60 * 1000 };
+  }
+  const jwk = googleJwksCache!.keys.find((k) => k.kid === header.kid);
+  if (!jwk) {
+    googleJwksCache = null; // key rotated — refetch next attempt
+    fail();
+  }
+  let valid = false;
+  try {
+    const key = await crypto.subtle.importKey(
+      "jwk",
+      { kty: "RSA", n: jwk!.n, e: jwk!.e } as never,
+      { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" },
+      false,
+      ["verify"],
+    );
+    valid = await crypto.subtle.verify(
+      "RSASSA-PKCS1-v1_5",
+      key,
+      b64urlDecode(signaturePart) as WebCryptoBytes,
+      new TextEncoder().encode(`${headerPart}.${payloadPart}`) as WebCryptoBytes,
+    );
+  } catch {
+    valid = false;
+  }
+  if (!valid) fail();
+
+  const nowSec = Math.floor(Date.now() / 1000);
+  const aud = payload.aud;
+  const audOk = aud === clientId || (Array.isArray(aud) && aud.includes(clientId));
+  if (
+    (payload.iss !== "accounts.google.com" &&
+      payload.iss !== "https://accounts.google.com") ||
+    !audOk ||
+    typeof payload.exp !== "number" ||
+    payload.exp <= nowSec ||
+    typeof payload.sub !== "string" ||
+    !payload.sub ||
+    typeof payload.email !== "string" ||
+    !payload.email.includes("@") ||
+    payload.email_verified !== true
+  )
+    fail();
+  return {
+    sub: payload.sub as string,
+    email: payload.email as string,
+    name: typeof payload.name === "string" ? payload.name.slice(0, 80) : "",
+    picture:
+      typeof payload.picture === "string" &&
+      payload.picture.startsWith("https://")
+        ? payload.picture.slice(0, 500)
+        : null,
+  };
+}
+
+// Fold a guest identity's saved data into the account identity when
+// signing in on a device that already played as a guest, so nothing
+// (stats, friends, chats, notification tokens) is silently lost.
+async function mergeIdentityInto(
+  ctx: Ctx,
+  fromKey: string,
+  toKey: string,
+): Promise<void> {
+  if (fromKey === toKey) return;
+  const db = ctx.db<typeof schema>();
+
+  const fromStats = (
+    await db
+      .select()
+      .from(schema.playerStats)
+      .where(eq(schema.playerStats.identityKey, fromKey))
+      .limit(1)
+  )[0];
+  if (fromStats) {
+    const toStats = (
+      await db
+        .select()
+        .from(schema.playerStats)
+        .where(eq(schema.playerStats.identityKey, toKey))
+        .limit(1)
+    )[0];
+    if (toStats) {
+      await db
+        .update(schema.playerStats)
+        .set({
+          wins: toStats.wins + fromStats.wins,
+          games: toStats.games + fromStats.games,
+          abandoned: toStats.abandoned + fromStats.abandoned,
+          points: toStats.points + fromStats.points,
+          updatedAt: new Date(),
+        })
+        .where(eq(schema.playerStats.identityKey, toKey));
+      await db
+        .delete(schema.playerStats)
+        .where(eq(schema.playerStats.identityKey, fromKey));
+    } else {
+      await db
+        .update(schema.playerStats)
+        .set({ identityKey: toKey, updatedAt: new Date() })
+        .where(eq(schema.playerStats.identityKey, fromKey));
+    }
+  }
+
+  const fromDaily = await db
+    .select()
+    .from(schema.dailyStats)
+    .where(eq(schema.dailyStats.identityKey, fromKey));
+  for (const row of fromDaily) {
+    const existing = (
+      await db
+        .select()
+        .from(schema.dailyStats)
+        .where(
+          and(
+            eq(schema.dailyStats.identityKey, toKey),
+            eq(schema.dailyStats.day, row.day),
+          ),
+        )
+        .limit(1)
+    )[0];
+    if (existing) {
+      await db
+        .update(schema.dailyStats)
+        .set({
+          wins: existing.wins + row.wins,
+          games: existing.games + row.games,
+          points: existing.points + row.points,
+          updatedAt: new Date(),
+        })
+        .where(
+          and(
+            eq(schema.dailyStats.identityKey, toKey),
+            eq(schema.dailyStats.day, row.day),
+          ),
+        );
+      await db
+        .delete(schema.dailyStats)
+        .where(
+          and(
+            eq(schema.dailyStats.identityKey, fromKey),
+            eq(schema.dailyStats.day, row.day),
+          ),
+        );
+    } else {
+      await db
+        .update(schema.dailyStats)
+        .set({ identityKey: toKey, updatedAt: new Date() })
+        .where(
+          and(
+            eq(schema.dailyStats.identityKey, fromKey),
+            eq(schema.dailyStats.day, row.day),
+          ),
+        );
+    }
+  }
+
+  // Friendships: re-point, dropping self-links and duplicates.
+  const links = await db
+    .select()
+    .from(schema.friendships)
+    .where(
+      or(
+        eq(schema.friendships.requesterKey, fromKey),
+        eq(schema.friendships.addresseeKey, fromKey),
+        eq(schema.friendships.requesterKey, toKey),
+        eq(schema.friendships.addresseeKey, toKey),
+      ),
+    );
+  const seenPairs = new Set<string>();
+  for (const link of links) {
+    const requester = link.requesterKey === fromKey ? toKey : link.requesterKey;
+    const addressee = link.addresseeKey === fromKey ? toKey : link.addresseeKey;
+    const pair = [requester, addressee].sort().join("|");
+    if (requester === addressee || seenPairs.has(pair)) {
+      await db.delete(schema.friendships).where(eq(schema.friendships.id, link.id));
+      continue;
+    }
+    seenPairs.add(pair);
+    if (requester !== link.requesterKey || addressee !== link.addresseeKey) {
+      await db
+        .update(schema.friendships)
+        .set({ requesterKey: requester, addresseeKey: addressee, updatedAt: new Date() })
+        .where(eq(schema.friendships.id, link.id));
+    }
+  }
+
+  await db
+    .update(schema.privateMessages)
+    .set({ fromKey: toKey })
+    .where(eq(schema.privateMessages.fromKey, fromKey));
+  await db
+    .update(schema.privateMessages)
+    .set({ toKey: toKey })
+    .where(eq(schema.privateMessages.toKey, fromKey));
+  await db
+    .update(schema.gameInvites)
+    .set({ fromKey: toKey })
+    .where(eq(schema.gameInvites.fromKey, fromKey));
+  await db
+    .update(schema.gameInvites)
+    .set({ toKey: toKey })
+    .where(eq(schema.gameInvites.toKey, fromKey));
+  await db
+    .update(schema.pushSubscriptions)
+    .set({ identityKey: toKey, updatedAt: new Date() })
+    .where(eq(schema.pushSubscriptions.identityKey, fromKey));
+  await db
+    .update(schema.fcmTokens)
+    .set({ identityKey: toKey, updatedAt: new Date() })
+    .where(eq(schema.fcmTokens.identityKey, fromKey));
+  // The account identity keeps its own profile/public ID; the guest
+  // profile row goes away (its data above already moved).
+  await db
+    .delete(schema.playerProfiles)
+    .where(eq(schema.playerProfiles.identityKey, fromKey));
 }
 
 // ---------------------------------------------------------------- friends
@@ -4831,6 +5117,137 @@ export const Actions = {
             eq(schema.fcmTokens.token, args.token),
           ),
         );
+      return { ok: true };
+    },
+  }),
+
+  getAccountConfig: defineAction({
+    description:
+      "Returns whether Gmail (Google) sign-in is configured on this server, the public OAuth client ID the sign-in button needs, and the Google account linked to this device's identity, if any.",
+    request: z.object({ clientKey }),
+    response: z.object({
+      configured: z.boolean(),
+      clientId: z.string().nullable(),
+      account: z
+        .object({
+          email: z.string(),
+          name: z.string(),
+          picture: z.string().nullable(),
+        })
+        .nullable(),
+    }),
+    async handler(ctx, args) {
+      const me = identityKey(ctx, args.clientKey);
+      const db = ctx.db<typeof schema>();
+      const linked = (
+        await db
+          .select()
+          .from(schema.googleAccounts)
+          .where(eq(schema.googleAccounts.identityKey, me))
+          .limit(1)
+      )[0];
+      const clientId = googleClientId(ctx);
+      return {
+        configured: clientId !== null,
+        clientId,
+        account: linked
+          ? { email: linked.email, name: linked.name, picture: linked.picture }
+          : null,
+      };
+    },
+  }),
+
+  signInWithGoogle: defineAction({
+    description:
+      "Verifies a Google ID token server-side and links that Gmail account to the caller's game identity, or returns the identity the account already owns so this device adopts it (stats/friends/profile follow across devices). Guest data on this device is merged in, never dropped.",
+    request: z.object({
+      clientKey,
+      idToken: z.string().min(50).max(4000),
+    }),
+    response: z.object({
+      ok: z.boolean(),
+      // Raw client key this device should store and reload with, when
+      // the account already owned a different identity. Null = this
+      // device's identity was linked as-is, nothing to change.
+      adoptClientKey: z.string().nullable(),
+      account: z.object({
+        email: z.string(),
+        name: z.string(),
+        picture: z.string().nullable(),
+      }),
+    }),
+    async handler(ctx, args) {
+      const clientId = googleClientId(ctx);
+      if (!clientId)
+        throw new Error("এই সার্ভারে Gmail account এখনো চালু হয়নি");
+      const me = identityKey(ctx, args.clientKey);
+      if (!me.startsWith("guest:"))
+        throw new Error("এখানে তুমি আগেই account দিয়ে ঢুকে আছো");
+      const claims = await verifyGoogleIdToken(args.idToken, clientId);
+      const db = ctx.db<typeof schema>();
+      const existing = (
+        await db
+          .select()
+          .from(schema.googleAccounts)
+          .where(eq(schema.googleAccounts.googleSub, claims.sub))
+          .limit(1)
+      )[0];
+      const account = {
+        email: claims.email,
+        name: claims.name,
+        picture: claims.picture,
+      };
+      if (!existing) {
+        // First sign-in: link this device's identity (and all its
+        // existing stats/friends) to the Gmail account. If this
+        // identity was linked to a different Google account, that
+        // link is replaced — one identity, one account.
+        await db
+          .delete(schema.googleAccounts)
+          .where(eq(schema.googleAccounts.identityKey, me));
+        await db.insert(schema.googleAccounts).values({
+          googleSub: claims.sub,
+          identityKey: me,
+          email: claims.email,
+          name: claims.name,
+          picture: claims.picture,
+        });
+        return { ok: true, adoptClientKey: null, account };
+      }
+      await db
+        .update(schema.googleAccounts)
+        .set({
+          email: claims.email,
+          name: claims.name,
+          picture: claims.picture,
+          updatedAt: new Date(),
+        })
+        .where(eq(schema.googleAccounts.googleSub, claims.sub));
+      if (existing.identityKey === me)
+        return { ok: true, adoptClientKey: null, account };
+      // Known account on a new device: fold this device's guest data
+      // into the account identity, then hand the device that identity
+      // to store — from here its stats/friends/profile are the
+      // account's, on every device that signs in.
+      await mergeIdentityInto(ctx, me, existing.identityKey);
+      const adoptClientKey = existing.identityKey.startsWith("guest:")
+        ? existing.identityKey.slice("guest:".length)
+        : null;
+      return { ok: true, adoptClientKey, account };
+    },
+  }),
+
+  unlinkGoogleAccount: defineAction({
+    description:
+      "Removes the Gmail account link from this device's identity. Game data stays on this device; signing in again later re-links it.",
+    request: z.object({ clientKey }),
+    response: z.object({ ok: z.boolean() }),
+    async handler(ctx, args) {
+      const me = identityKey(ctx, args.clientKey);
+      const db = ctx.db<typeof schema>();
+      await db
+        .delete(schema.googleAccounts)
+        .where(eq(schema.googleAccounts.identityKey, me));
       return { ok: true };
     },
   }),

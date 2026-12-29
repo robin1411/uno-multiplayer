@@ -164,6 +164,15 @@ sqlite.exec(`
   );
   CREATE INDEX IF NOT EXISTS daily_stats_day_idx
     ON daily_stats (day, wins, points);
+  CREATE TABLE IF NOT EXISTS google_accounts (
+    google_sub TEXT PRIMARY KEY,
+    identity_key TEXT NOT NULL UNIQUE,
+    email TEXT NOT NULL,
+    name TEXT NOT NULL DEFAULT '',
+    picture TEXT,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+  );
   -- Poll-path indexes: without them every room/friends/voice poll
   -- scanned whole tables as rows accumulated.
   CREATE INDEX IF NOT EXISTS messages_room_idx ON messages (room_id, id);
@@ -266,8 +275,21 @@ function loadFcmServiceAccount(): unknown {
 }
 const fcmServiceAccount = loadFcmServiceAccount();
 
+// Gmail (Google) sign-in: the public OAuth web client ID from the
+// GOOGLE_CLIENT_ID env var. It is not a secret (the browser button
+// needs it); the server uses it as the ID token's expected audience.
+// Unset = account sign-in off, guest play unchanged. Setup steps are
+// in render-deploy/README.md ("Gmail account").
+const googleClientId = process.env.GOOGLE_CLIENT_ID?.trim() || null;
+console.log(
+  googleClientId
+    ? "Google sign-in: GOOGLE_CLIENT_ID set — Gmail account on"
+    : "Google sign-in: no GOOGLE_CLIENT_ID — Gmail account off",
+);
+
 const ctx = {
   fcmServiceAccount,
+  googleClientId,
   db: () => db,
   blobs: {
     async put(key: string, bytes: Uint8Array) {

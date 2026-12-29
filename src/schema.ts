@@ -175,6 +175,26 @@ export const privateMessages = sqliteTable("private_messages", {
     .$defaultFn(() => new Date()),
 });
 
+// Google (Gmail) account link: one Google account (by its stable
+// `sub` claim — never the email, which can change) owns one game
+// identity. Signing in on a new device returns that identityKey, so
+// stats, friends, profile and photo follow the account across
+// devices. The ID token itself is verified server-side and never
+// stored; no password ever touches this server.
+export const googleAccounts = sqliteTable("google_accounts", {
+  googleSub: text("google_sub").primaryKey(),
+  identityKey: text("identity_key").notNull().unique(),
+  email: text("email").notNull(),
+  name: text("name").notNull().default(""),
+  picture: text("picture"),
+  createdAt: integer("created_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+  updatedAt: integer("updated_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+});
+
 // Per-day results for the daily leaderboard. `day` is the Asia/Dhaka
 // calendar date (YYYY-MM-DD) the round finished on.
 export const dailyStats = sqliteTable(

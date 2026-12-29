@@ -33,6 +33,49 @@
   (`src/actions.ts` + `server.mjs`) আর ক্লায়েন্ট (`public/`) দুটোই
   হালনাগাদ হয়ে যাবে।
 
+## Gmail account (Google sign-in)
+
+হ্যাঁ, করা যায় — কোড তৈরি আছে। Gmail দিয়ে ঢুকলে স্কোর, বন্ধু,
+প্রোফাইল আর ছবি account-এর সঙ্গে যুক্ত থাকে; অন্য ডিভাইসে একই
+Gmail দিয়ে ঢুকলেই সেই data সেখানে চলে আসে। পাসওয়ার্ড গেমে
+আসে না: Google নিজে যাচাই করে একটা signed ID token দেয়, সার্ভার
+সেটার signature/issuer/audience/expiry যাচাই করেই account ধরে।
+
+চালু করতে একবারের সেটআপ লাগবে (এটা ছাড়া বাটন আসবে না, guest
+খেলা আগের মতোই চলবে):
+
+1. [Google Cloud Console](https://console.cloud.google.com/) →
+   একটা project বেছে নাও (বা নতুন বানাও) → **APIs & Services →
+   OAuth consent screen**: External, অ্যাপের নাম "UNO
+   Multiplayer", নিজের email দাও, Save।
+2. **APIs & Services → Credentials → Create credentials → OAuth
+   client ID → Web application**।
+   - **Authorized JavaScript origins**-এ গেমের ঠিকানা দাও, যেমন
+     `https://uno-multiplayer-fimr.onrender.com`
+     (শেষে `/` নয়)। লোকাল টেস্টের জন্য `http://localhost:10000`-ও
+     যোগ করতে পারো।
+   - Redirect URI লাগবে না।
+3. তৈরি হওয়া **Client ID** (`....apps.googleusercontent.com`)
+   কপি করো। Client secret লাগবে না, কোথাও বসাবেও না।
+4. Render ড্যাশবোর্ড → সার্ভিস → **Environment** →
+   `GOOGLE_CLIENT_ID` = ওই Client ID → Save (সার্ভিস restart
+   হবে)। হোম স্ক্রিনে "Gmail account" অংশে তখন Google-এর
+   sign-in বাটন আসবে।
+
+খেয়াল রাখো:
+
+- **অ্যাপের (APK) ভেতরে** Google web sign-in বন্ধ রাখে
+  (WebView-তে OAuth নিষেধ)। APK-তে Gmail sign-in পেতে native
+  sign-in লাগবে — `android-apk/README.md`-র ৬ নম্বর অংশ দেখো।
+  ব্রাউজার/PWA-তে সরাসরি চলবে।
+- **Data স্থায়ী হওয়া আলাদা বিষয়:** account শুধু "কার data"
+  সেটা চেনে; data থাকে এই সার্ভারের ডেটাবেসে। Render ফ্রি
+  প্ল্যানে ডিস্ক অস্থায়ী বলে restart/redeploy-তে ডেটাবেস মুছে
+  গেলে account-এর data-ও যাবে। সত্যিকারের স্থায়ী save চাইলে
+  হয় Render-এর persistent disk (paid instance লাগে), নয়তো
+  বাইরের স্থায়ী ডেটাবেস (যেমন Turso/Supabase free) জুড়তে হবে —
+  account system তার ওপরেই কাজ করবে, কোড বদলাতে হবে না।
+
 ## APK + ব্রাউজার একসাথে
 
 এই সার্ভারটাই দুই দিকের শেয়ার করা ঠিকানা:

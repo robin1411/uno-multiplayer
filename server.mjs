@@ -8380,6 +8380,15 @@ var privateMessages = sqliteTable("private_messages", {
   readAt: integer("read_at", { mode: "timestamp_ms" }),
   createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull().$defaultFn(() => new Date)
 });
+var googleAccounts = sqliteTable("google_accounts", {
+  googleSub: text("google_sub").primaryKey(),
+  identityKey: text("identity_key").notNull().unique(),
+  email: text("email").notNull(),
+  name: text("name").notNull().default(""),
+  picture: text("picture"),
+  createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull().$defaultFn(() => new Date),
+  updatedAt: integer("updated_at", { mode: "timestamp_ms" }).notNull().$defaultFn(() => new Date)
+});
 var dailyStats = sqliteTable("daily_stats", {
   identityKey: text("identity_key").notNull(),
   day: text("day").notNull(),
@@ -9388,8 +9397,27 @@ function voiceSeatFor(state, me) {
 }
 async function roomView(ctx, row, state, me) {
   const db = ctx.db();
-  const chatMsgs = await db.select().from(messages).where(and(eq(messages.roomId, row.id), ne(messages.kind, "system"), ne(messages.kind, "reaction"))).orderBy(desc(messages.id)).limit(60);
-  const reactionMsgs = await db.select().from(messages).where(and(eq(messages.roomId, row.id), eq(messages.kind, "reaction"))).orderBy(desc(messages.id)).limit(20);
+  const mySeat = state.players.findIndex((p) => p.key === me);
+  const mePlayer = mySeat >= 0 ? state.players[mySeat] : undefined;
+  const isSpectator = state.spectators.some((s) => s.key === me);
+  const myTurn = state.phase === "playing" && mySeat === state.turn;
+  const callerPlaced = state.phase === "playing" && !!mePlayer && (mePlayer.place ?? null) !== null;
+  const humanKeys = [
+    ...state.players.filter((p) => !p.isBot).map((p) => p.key),
+    ...state.spectators.map((s) => s.key)
+  ];
+  const [chatMsgs, reactionMsgs, statRows, profileRows, relationByKey, voiceRows] = await Promise.all([
+    db.select().from(messages).where(and(eq(messages.roomId, row.id), ne(messages.kind, "system"), ne(messages.kind, "reaction"))).orderBy(desc(messages.id)).limit(60),
+    db.select().from(messages).where(and(eq(messages.roomId, row.id), eq(messages.kind, "reaction"))).orderBy(desc(messages.id)).limit(20),
+    humanKeys.length ? db.select().from(playerStats).where(inArray(playerStats.identityKey, humanKeys)) : Promise.resolve([]),
+    humanKeys.length ? db.select().from(playerProfiles).where(inArray(playerProfiles.identityKey, humanKeys)) : Promise.resolve([]),
+    relationsFor(ctx, me, humanKeys),
+    db.select({
+      fromSeat: voiceSignals.fromSeat,
+      kind: voiceSignals.kind,
+      payload: voiceSignals.payload
+    }).from(voiceSignals).where(and(eq(voiceSignals.roomCode, row.code), inArray(voiceSignals.kind, ["presence", "leave"]), gt(voiceSignals.createdAt, new Date(Date.now() - 95000)))).orderBy(desc(voiceSignals.id)).limit(200)
+  ]);
   const msgs = [...chatMsgs, ...reactionMsgs].sort((a, b) => b.id - a.id);
   const voiceMeta = new Map;
   for (const m of msgs) {
@@ -9412,29 +9440,12 @@ async function roomView(ctx, row, state, me) {
     ...[...voiceMeta.values()].map((v) => v.key)
   ]);
   const urlFor = (key) => key ? urls.get(key) ?? null : null;
-  const mySeat = state.players.findIndex((p) => p.key === me);
-  const mePlayer = mySeat >= 0 ? state.players[mySeat] : undefined;
-  const isSpectator = state.spectators.some((s) => s.key === me);
-  const myTurn = state.phase === "playing" && mySeat === state.turn;
-  const callerPlaced = state.phase === "playing" && !!mePlayer && (mePlayer.place ?? null) !== null;
-  const humanKeys = [
-    ...state.players.filter((p) => !p.isBot).map((p) => p.key),
-    ...state.spectators.map((s) => s.key)
-  ];
-  const statRows = humanKeys.length ? await db.select().from(playerStats).where(inArray(playerStats.identityKey, humanKeys)) : [];
   const statsByKey = new Map(statRows.map((r) => [r.identityKey, publicStats(r)]));
-  const profileRows = humanKeys.length ? await db.select().from(playerProfiles).where(inArray(playerProfiles.identityKey, humanKeys)) : [];
   const publicIdByKey = new Map(profileRows.map((r) => [r.identityKey, r.publicId]));
   const netSlowByKey = new Map(profileRows.map((r) => [
     r.identityKey,
     !!r.netSlow && !!r.netAt && Date.now() - r.netAt.getTime() < 20000
   ]));
-  const relationByKey = await relationsFor(ctx, me, humanKeys);
-  const voiceRows = await db.select({
-    fromSeat: voiceSignals.fromSeat,
-    kind: voiceSignals.kind,
-    payload: voiceSignals.payload
-  }).from(voiceSignals).where(and(eq(voiceSignals.roomCode, row.code), inArray(voiceSignals.kind, ["presence", "leave"]), gt(voiceSignals.createdAt, new Date(Date.now() - 95000)))).orderBy(desc(voiceSignals.id)).limit(400);
   const voiceBySeat = new Map;
   const voiceSeenSeats = new Set;
   for (const r of voiceRows) {
@@ -10211,6 +10222,128 @@ async function sendPushToUser(ctx, identityKey, payload) {
     sendWebPushToUser(ctx, identityKey, payload),
     sendFcmToUser(ctx, identityKey, payload)
   ]);
+}
+function googleClientId(ctx) {
+  const raw = ctx.googleClientId;
+  if (typeof raw !== "string")
+    return null;
+  const value = raw.trim();
+  return /^[0-9]+-[a-z0-9]+\.apps\.googleusercontent\.com$/.test(value) ? value : null;
+}
+var googleJwksCache = null;
+async function verifyGoogleIdToken(idToken, clientId) {
+  const fail = () => {
+    throw new Error("Gmail দিয়ে ঢোকা গেল না — আবার চেষ্টা করো");
+  };
+  const parts = idToken.split(".");
+  if (parts.length !== 3)
+    fail();
+  const [headerPart, payloadPart, signaturePart] = parts;
+  let header;
+  let payload;
+  try {
+    header = JSON.parse(new TextDecoder().decode(b64urlDecode(headerPart)));
+    payload = JSON.parse(new TextDecoder().decode(b64urlDecode(payloadPart)));
+  } catch {
+    fail();
+    throw new Error("unreachable");
+  }
+  if (header.alg !== "RS256" || typeof header.kid !== "string")
+    fail();
+  if (!googleJwksCache || googleJwksCache.expiresAt < Date.now()) {
+    const response = await fetch("https://www.googleapis.com/oauth2/v3/certs", {
+      signal: AbortSignal.timeout(5000)
+    }).catch(() => null);
+    if (!response?.ok)
+      fail();
+    const data = await response.json().catch(() => null);
+    if (!data?.keys?.length)
+      fail();
+    googleJwksCache = { keys: data.keys, expiresAt: Date.now() + 60 * 60 * 1000 };
+  }
+  const jwk = googleJwksCache.keys.find((k) => k.kid === header.kid);
+  if (!jwk) {
+    googleJwksCache = null;
+    fail();
+  }
+  let valid = false;
+  try {
+    const key = await crypto.subtle.importKey("jwk", { kty: "RSA", n: jwk.n, e: jwk.e }, { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" }, false, ["verify"]);
+    valid = await crypto.subtle.verify("RSASSA-PKCS1-v1_5", key, b64urlDecode(signaturePart), new TextEncoder().encode(`${headerPart}.${payloadPart}`));
+  } catch {
+    valid = false;
+  }
+  if (!valid)
+    fail();
+  const nowSec = Math.floor(Date.now() / 1000);
+  const aud = payload.aud;
+  const audOk = aud === clientId || Array.isArray(aud) && aud.includes(clientId);
+  if (payload.iss !== "accounts.google.com" && payload.iss !== "https://accounts.google.com" || !audOk || typeof payload.exp !== "number" || payload.exp <= nowSec || typeof payload.sub !== "string" || !payload.sub || typeof payload.email !== "string" || !payload.email.includes("@") || payload.email_verified !== true)
+    fail();
+  return {
+    sub: payload.sub,
+    email: payload.email,
+    name: typeof payload.name === "string" ? payload.name.slice(0, 80) : "",
+    picture: typeof payload.picture === "string" && payload.picture.startsWith("https://") ? payload.picture.slice(0, 500) : null
+  };
+}
+async function mergeIdentityInto(ctx, fromKey, toKey) {
+  if (fromKey === toKey)
+    return;
+  const db = ctx.db();
+  const fromStats = (await db.select().from(playerStats).where(eq(playerStats.identityKey, fromKey)).limit(1))[0];
+  if (fromStats) {
+    const toStats = (await db.select().from(playerStats).where(eq(playerStats.identityKey, toKey)).limit(1))[0];
+    if (toStats) {
+      await db.update(playerStats).set({
+        wins: toStats.wins + fromStats.wins,
+        games: toStats.games + fromStats.games,
+        abandoned: toStats.abandoned + fromStats.abandoned,
+        points: toStats.points + fromStats.points,
+        updatedAt: new Date
+      }).where(eq(playerStats.identityKey, toKey));
+      await db.delete(playerStats).where(eq(playerStats.identityKey, fromKey));
+    } else {
+      await db.update(playerStats).set({ identityKey: toKey, updatedAt: new Date }).where(eq(playerStats.identityKey, fromKey));
+    }
+  }
+  const fromDaily = await db.select().from(dailyStats).where(eq(dailyStats.identityKey, fromKey));
+  for (const row of fromDaily) {
+    const existing = (await db.select().from(dailyStats).where(and(eq(dailyStats.identityKey, toKey), eq(dailyStats.day, row.day))).limit(1))[0];
+    if (existing) {
+      await db.update(dailyStats).set({
+        wins: existing.wins + row.wins,
+        games: existing.games + row.games,
+        points: existing.points + row.points,
+        updatedAt: new Date
+      }).where(and(eq(dailyStats.identityKey, toKey), eq(dailyStats.day, row.day)));
+      await db.delete(dailyStats).where(and(eq(dailyStats.identityKey, fromKey), eq(dailyStats.day, row.day)));
+    } else {
+      await db.update(dailyStats).set({ identityKey: toKey, updatedAt: new Date }).where(and(eq(dailyStats.identityKey, fromKey), eq(dailyStats.day, row.day)));
+    }
+  }
+  const links = await db.select().from(friendships).where(or(eq(friendships.requesterKey, fromKey), eq(friendships.addresseeKey, fromKey), eq(friendships.requesterKey, toKey), eq(friendships.addresseeKey, toKey)));
+  const seenPairs = new Set;
+  for (const link of links) {
+    const requester = link.requesterKey === fromKey ? toKey : link.requesterKey;
+    const addressee = link.addresseeKey === fromKey ? toKey : link.addresseeKey;
+    const pair = [requester, addressee].sort().join("|");
+    if (requester === addressee || seenPairs.has(pair)) {
+      await db.delete(friendships).where(eq(friendships.id, link.id));
+      continue;
+    }
+    seenPairs.add(pair);
+    if (requester !== link.requesterKey || addressee !== link.addresseeKey) {
+      await db.update(friendships).set({ requesterKey: requester, addresseeKey: addressee, updatedAt: new Date }).where(eq(friendships.id, link.id));
+    }
+  }
+  await db.update(privateMessages).set({ fromKey: toKey }).where(eq(privateMessages.fromKey, fromKey));
+  await db.update(privateMessages).set({ toKey }).where(eq(privateMessages.toKey, fromKey));
+  await db.update(gameInvites).set({ fromKey: toKey }).where(eq(gameInvites.fromKey, fromKey));
+  await db.update(gameInvites).set({ toKey }).where(eq(gameInvites.toKey, fromKey));
+  await db.update(pushSubscriptions).set({ identityKey: toKey, updatedAt: new Date }).where(eq(pushSubscriptions.identityKey, fromKey));
+  await db.update(fcmTokens).set({ identityKey: toKey, updatedAt: new Date }).where(eq(fcmTokens.identityKey, fromKey));
+  await db.delete(playerProfiles).where(eq(playerProfiles.identityKey, fromKey));
 }
 var friendPersonSchema = object({
   publicId: string2(),
@@ -11727,6 +11860,95 @@ var Actions = {
       return { ok: true };
     }
   }),
+  getAccountConfig: defineAction({
+    description: "Returns whether Gmail (Google) sign-in is configured on this server, the public OAuth client ID the sign-in button needs, and the Google account linked to this device's identity, if any.",
+    request: object({ clientKey }),
+    response: object({
+      configured: boolean2(),
+      clientId: string2().nullable(),
+      account: object({
+        email: string2(),
+        name: string2(),
+        picture: string2().nullable()
+      }).nullable()
+    }),
+    async handler(ctx, args) {
+      const me = identityKey(ctx, args.clientKey);
+      const db = ctx.db();
+      const linked = (await db.select().from(googleAccounts).where(eq(googleAccounts.identityKey, me)).limit(1))[0];
+      const clientId = googleClientId(ctx);
+      return {
+        configured: clientId !== null,
+        clientId,
+        account: linked ? { email: linked.email, name: linked.name, picture: linked.picture } : null
+      };
+    }
+  }),
+  signInWithGoogle: defineAction({
+    description: "Verifies a Google ID token server-side and links that Gmail account to the caller's game identity, or returns the identity the account already owns so this device adopts it (stats/friends/profile follow across devices). Guest data on this device is merged in, never dropped.",
+    request: object({
+      clientKey,
+      idToken: string2().min(50).max(4000)
+    }),
+    response: object({
+      ok: boolean2(),
+      adoptClientKey: string2().nullable(),
+      account: object({
+        email: string2(),
+        name: string2(),
+        picture: string2().nullable()
+      })
+    }),
+    async handler(ctx, args) {
+      const clientId = googleClientId(ctx);
+      if (!clientId)
+        throw new Error("এই সার্ভারে Gmail account এখনো চালু হয়নি");
+      const me = identityKey(ctx, args.clientKey);
+      if (!me.startsWith("guest:"))
+        throw new Error("এখানে তুমি আগেই account দিয়ে ঢুকে আছো");
+      const claims = await verifyGoogleIdToken(args.idToken, clientId);
+      const db = ctx.db();
+      const existing = (await db.select().from(googleAccounts).where(eq(googleAccounts.googleSub, claims.sub)).limit(1))[0];
+      const account = {
+        email: claims.email,
+        name: claims.name,
+        picture: claims.picture
+      };
+      if (!existing) {
+        await db.delete(googleAccounts).where(eq(googleAccounts.identityKey, me));
+        await db.insert(googleAccounts).values({
+          googleSub: claims.sub,
+          identityKey: me,
+          email: claims.email,
+          name: claims.name,
+          picture: claims.picture
+        });
+        return { ok: true, adoptClientKey: null, account };
+      }
+      await db.update(googleAccounts).set({
+        email: claims.email,
+        name: claims.name,
+        picture: claims.picture,
+        updatedAt: new Date
+      }).where(eq(googleAccounts.googleSub, claims.sub));
+      if (existing.identityKey === me)
+        return { ok: true, adoptClientKey: null, account };
+      await mergeIdentityInto(ctx, me, existing.identityKey);
+      const adoptClientKey = existing.identityKey.startsWith("guest:") ? existing.identityKey.slice("guest:".length) : null;
+      return { ok: true, adoptClientKey, account };
+    }
+  }),
+  unlinkGoogleAccount: defineAction({
+    description: "Removes the Gmail account link from this device's identity. Game data stays on this device; signing in again later re-links it.",
+    request: object({ clientKey }),
+    response: object({ ok: boolean2() }),
+    async handler(ctx, args) {
+      const me = identityKey(ctx, args.clientKey);
+      const db = ctx.db();
+      await db.delete(googleAccounts).where(eq(googleAccounts.identityKey, me));
+      return { ok: true };
+    }
+  }),
   getFriends: defineAction({
     description: "Registers/refreshes the caller's player profile (presence heartbeat) and returns friends, incoming/outgoing friend requests, and pending game invites.",
     request: object({
@@ -12321,6 +12543,15 @@ sqlite.exec(`
   );
   CREATE INDEX IF NOT EXISTS daily_stats_day_idx
     ON daily_stats (day, wins, points);
+  CREATE TABLE IF NOT EXISTS google_accounts (
+    google_sub TEXT PRIMARY KEY,
+    identity_key TEXT NOT NULL UNIQUE,
+    email TEXT NOT NULL,
+    name TEXT NOT NULL DEFAULT '',
+    picture TEXT,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+  );
   -- Poll-path indexes: without them every room/friends/voice poll
   -- scanned whole tables as rows accumulated.
   CREATE INDEX IF NOT EXISTS messages_room_idx ON messages (room_id, id);
@@ -12409,8 +12640,11 @@ function loadFcmServiceAccount() {
   return null;
 }
 var fcmServiceAccount2 = loadFcmServiceAccount();
+var googleClientId2 = process.env.GOOGLE_CLIENT_ID?.trim() || null;
+console.log(googleClientId2 ? "Google sign-in: GOOGLE_CLIENT_ID set — Gmail account on" : "Google sign-in: no GOOGLE_CLIENT_ID — Gmail account off");
 var ctx = {
   fcmServiceAccount: fcmServiceAccount2,
+  googleClientId: googleClientId2,
   db: () => db,
   blobs: {
     async put(key, bytes) {

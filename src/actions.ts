@@ -152,6 +152,9 @@ const GIF_IDS = [
   // Facebook-style looping video GIFs (mp4 in the client bundle).
   "vlaugh", "vshock", "vwin", "vangry",
   "vlose", "vsleep", "vlove", "vfire", "vdarun", "vcry",
+  // Second sticker pack, same Bengali text-sticker style.
+  "dhakka", "ultapalta", "bapre", "sera", "ahare", "rag",
+  "moja", "champion", "boka", "tali", "wow", "thanda",
 ] as const;
 // ---------------------------------------------------------------- profile level
 // XP comes only from real finished rounds: wins, games played and points.
@@ -1000,7 +1003,7 @@ async function loadRoom(ctx: Ctx, code: string): Promise<{ row: RoomRow; state: 
     {
       cardsPerPlayer: 8,
       maxPlayers: 4,
-      timerSec: 30,
+      timerSec: 0,
       stacking: true,
       isPublic: false,
       drawUntilPlayable: false,
@@ -1142,7 +1145,10 @@ async function bumpPlayerStats(
       set: {
         name: player.name,
         avatar: player.avatar,
-        avatarKey: player.avatarKey ?? null,
+        // A seat without the photo (joined from a device/context that
+        // does not carry it) must not wipe the saved photo — deleting
+        // goes through clearAvatar only.
+        ...(player.avatarKey ? { avatarKey: player.avatarKey } : {}),
         wins: sql`${schema.playerStats.wins} + ${delta.wins}`,
         games: sql`${schema.playerStats.games} + ${delta.games}`,
         abandoned: sql`${schema.playerStats.abandoned} + ${delta.abandoned}`,
@@ -1237,7 +1243,8 @@ async function recordDaily(
       set: {
         name: player.name,
         avatar: player.avatar,
-        avatarKey: player.avatarKey ?? null,
+        // Same no-wipe rule as bumpPlayerStats.
+        ...(player.avatarKey ? { avatarKey: player.avatarKey } : {}),
         wins: sql`${schema.dailyStats.wins} + ${delta.wins}`,
         games: sql`${schema.dailyStats.games} + ${delta.games}`,
         points: sql`${schema.dailyStats.points} + ${delta.points}`,
@@ -1758,6 +1765,11 @@ interface TMatch {
   winner: number | null;
   roomCode: string | null;
   status: "waiting" | "ready" | "playing" | "done";
+  // Series score inside this match (best-of): games won by a / b.
+  winsA: number;
+  winsB: number;
+  // 0 = league stage, 1 = final stage (qualifiers only).
+  stage: number;
 }
 interface TournamentState {
   name: string;
@@ -1767,7 +1779,14 @@ interface TournamentState {
   matches: TMatch[];
   champion: number | null;
   lastBotAdvance: number;
+  // Games per match: 1, 3 or 5 (host picks at creation, default 3).
+  bestOf: number;
+  // Champion bonus points already paid (once per tournament).
+  bonusAwarded: boolean;
+  // 0 = league, 1 = final stage for qualifiers (3/4 players).
+  stage: number;
 }
+export const TOURNAMENT_BONUS_POINTS = 100;
 type TournamentRow = typeof schema.tournaments.$inferSelect;
 
 function tournamentRounds(size: number): number {
@@ -1777,57 +1796,126 @@ function tournamentRounds(size: number): number {
 }
 
 function buildMatches(size: number, entrants: Entrant[]): TMatch[] {
-  if (size === 3) {
-    // Entrants are shuffled before this runs, so the bye (entrant 2, seeded
-    // straight into the final) is random. The semifinal winner fills slot b.
-    return [
-      { id: "r0m0", round: 0, slot: 0, a: 0, b: 1, winner: null, roomCode: null, status: "ready" },
-      { id: "r1m0", round: 1, slot: 0, a: 2, b: null, winner: null, roomCode: null, status: "waiting" },
-    ];
-  }
-  const rounds = tournamentRounds(size);
+  // Points league, no knockout: every entrant plays every other
+  // entrant in a best-of series; most points at the end is champion.
+  void entrants;
   const matches: TMatch[] = [];
-  for (let round = 0; round < rounds; round++) {
-    const count = size / Math.pow(2, round + 1);
-    for (let slot = 0; slot < count; slot++) {
+  let slot = 0;
+  for (let a = 0; a < size; a++) {
+    for (let b = a + 1; b < size; b++) {
       matches.push({
-        id: `r${round}m${slot}`,
-        round,
-        slot,
-        a: round === 0 ? slot * 2 : null,
-        b: round === 0 ? slot * 2 + 1 : null,
+        id: `r0m${slot}`,
+        round: 0,
+        slot: slot++,
+        a,
+        b,
         winner: null,
         roomCode: null,
-        status: round === 0 ? "ready" : "waiting",
+        status: "ready",
+        winsA: 0,
+        winsB: 0,
+        stage: 0,
       });
     }
   }
-  void entrants;
   return matches;
 }
 
-function advanceBracket(t: TournamentState) {
-  const rounds = tournamentRounds(t.size);
+// League standings: 10 points per game won, +15 for winning a
+// series, +10 extra for a clean sweep (opponent won no game).
+function tournamentStandings(t: TournamentState, stage?: number) {
+  const rows = t.entrants.map((_, index) => ({
+    index,
+    gameWins: 0,
+    seriesWins: 0,
+    points: 0,
+  }));
   for (const m of t.matches) {
-    if (m.status !== "done" || m.winner === null) continue;
-    if (m.round === rounds - 1) {
-      t.champion = m.winner;
-      t.phase = "finished";
-      continue;
-    }
-    const next = t.matches.find(
-      (x) => x.round === m.round + 1 && x.slot === Math.floor(m.slot / 2),
-    );
-    if (!next) continue;
-    // 3-player bracket: slot a of the final is the bye player, so the
-    // semifinal winner takes slot b instead of the usual slot mapping.
-    if (t.size === 3) next.b = m.winner;
-    else if (m.slot % 2 === 0) next.a = m.winner;
-    else next.b = m.winner;
-    if (next.a !== null && next.b !== null && next.status === "waiting") {
-      next.status = "ready";
+    if (stage !== undefined && (m.stage ?? 0) !== stage) continue;
+    const rowA = m.a !== null ? rows[m.a] : undefined;
+    const rowB = m.b !== null ? rows[m.b] : undefined;
+    if (rowA) rowA.gameWins += m.winsA;
+    if (rowB) rowB.gameWins += m.winsB;
+    const rowW =
+      m.status === "done" && m.winner !== null ? rows[m.winner] : undefined;
+    if (rowW) {
+      rowW.seriesWins += 1;
+      const loserWins = m.winner === m.a ? m.winsB : m.winsA;
+      if (loserWins === 0 && m.winsA + m.winsB > 1) rowW.points += 10;
     }
   }
+  for (const r of rows) r.points += r.gameWins * 10 + r.seriesWins * 15;
+  return rows;
+}
+
+function rankedStandings(t: TournamentState, stage?: number) {
+  return tournamentStandings(t, stage).sort(
+    (x, y) =>
+      y.points - x.points ||
+      y.seriesWins - x.seriesWins ||
+      y.gameWins - x.gameWins ||
+      x.index - y.index,
+  );
+}
+
+function advanceBracket(t: TournamentState) {
+  // Legacy knockout brackets already in flight finish the old way.
+  if (t.matches.some((m) => m.a === null || m.b === null)) {
+    const rounds = tournamentRounds(t.size);
+    for (const m of t.matches) {
+      if (m.status !== "done" || m.winner === null) continue;
+      if (m.round === rounds - 1) {
+        t.champion = m.winner;
+        t.phase = "finished";
+        continue;
+      }
+      const next = t.matches.find(
+        (x) => x.round === m.round + 1 && x.slot === Math.floor(m.slot / 2),
+      );
+      if (!next) continue;
+      if (t.size === 3) next.b = m.winner;
+      else if (m.slot % 2 === 0) next.a = m.winner;
+      else next.b = m.winner;
+      if (next.a !== null && next.b !== null && next.status === "waiting")
+        next.status = "ready";
+    }
+    return;
+  }
+  // League stage: 2 players play 5 games, most points wins. With
+  // 3/4 players the top 2/3 qualify into a final stage league, and
+  // the final stage points decide the champion. No knockout.
+  const stage = t.stage ?? 0;
+  const stageMatches = t.matches.filter((m) => (m.stage ?? 0) === stage);
+  if (stageMatches.length === 0) return;
+  if (!stageMatches.every((m) => m.status === "done")) return;
+  if (stage === 0 && t.size > 2) {
+    const qualifiers = rankedStandings(t, 0)
+      .slice(0, t.size - 1)
+      .map((r) => r.index);
+    let slot = t.matches.length;
+    for (let i = 0; i < qualifiers.length; i++) {
+      for (let j = i + 1; j < qualifiers.length; j++) {
+        t.matches.push({
+          id: `f${slot}`,
+          round: 1,
+          slot: slot++,
+          a: qualifiers[i] ?? null,
+          b: qualifiers[j] ?? null,
+          winner: null,
+          roomCode: null,
+          status: "ready",
+          winsA: 0,
+          winsB: 0,
+          stage: 1,
+        });
+      }
+    }
+    t.stage = 1;
+    return;
+  }
+  const rows = rankedStandings(t, stage);
+  t.champion = rows[0]?.index ?? null;
+  t.phase = "finished";
 }
 
 async function loadTournament(
@@ -1851,6 +1939,15 @@ async function loadTournament(
   t.matches = Array.isArray(t.matches) ? t.matches : [];
   t.champion ??= null;
   t.lastBotAdvance ??= 0;
+  // Legacy tournaments were single-game matches; keep them that way.
+  t.bestOf = t.bestOf === 3 || t.bestOf === 5 ? t.bestOf : 1;
+  t.bonusAwarded ??= false;
+  t.stage = typeof t.stage === "number" ? t.stage : 0;
+  for (const m of t.matches) {
+    m.winsA = typeof m.winsA === "number" ? m.winsA : 0;
+    m.winsB = typeof m.winsB === "number" ? m.winsB : 0;
+    m.stage = typeof m.stage === "number" ? m.stage : 0;
+  }
   for (const e of t.entrants) e.avatarKey ??= null;
   return { row, t };
 }
@@ -1879,6 +1976,9 @@ const tournamentViewSchema = z.object({
   isHost: z.boolean(),
   myEntrant: z.number(),
   champion: z.number().nullable(),
+  bestOf: z.number(),
+  bonusPoints: z.number(),
+  stage: z.number(),
   entrants: z.array(
     z.object({
       index: z.number(),
@@ -1888,6 +1988,10 @@ const tournamentViewSchema = z.object({
       isBot: z.boolean(),
       isMe: z.boolean(),
       level: z.number(),
+      points: z.number(),
+      finalPoints: z.number(),
+      gameWins: z.number(),
+      seriesWins: z.number(),
       // Lifetime record, same opponent-stats sheet as in a room.
       stats: publicStatsSchema.nullable(),
     }),
@@ -1902,6 +2006,9 @@ const tournamentViewSchema = z.object({
       winner: z.number().nullable(),
       roomCode: z.string().nullable(),
       status: z.enum(["waiting", "ready", "playing", "done"]),
+      winsA: z.number(),
+      winsB: z.number(),
+      stage: z.number(),
     }),
   ),
 });
@@ -1931,7 +2038,14 @@ async function tournamentView(
     isHost: row.hostKey === me,
     myEntrant: t.entrants.findIndex((e) => e.key === me),
     champion: t.champion,
+    bestOf: t.bestOf || 1,
+    bonusPoints: TOURNAMENT_BONUS_POINTS,
+    stage: t.stage ?? 0,
     entrants: t.entrants.map((e, index) => ({
+      points: tournamentStandings(t)[index]?.points ?? 0,
+      finalPoints: tournamentStandings(t, 1)[index]?.points ?? 0,
+      gameWins: tournamentStandings(t)[index]?.gameWins ?? 0,
+      seriesWins: tournamentStandings(t)[index]?.seriesWins ?? 0,
       index,
       name: e.name,
       avatar: e.avatar,
@@ -2034,6 +2148,66 @@ async function ensureMatchRoom(
   return { row, state };
 }
 
+// One finished game inside a match series. The match only ends when a
+// player reaches the wins needed (best-of 1/3/5); until then the next
+// game gets a fresh room and the scoreboard carries over.
+function recordMatchGame(t: TournamentState, match: TMatch, winnerEntrant: number | null) {
+  if (winnerEntrant === null || match.status === "done") return;
+  if (winnerEntrant === match.a) match.winsA += 1;
+  else if (winnerEntrant === match.b) match.winsB += 1;
+  else return;
+  // Points format: every game in the series is played (2 players =
+  // 5 games), total points decide — no early clinch.
+  if (match.winsA + match.winsB >= (t.bestOf || 1)) {
+    match.winner =
+      match.winsA === match.winsB
+        ? winnerEntrant
+        : match.winsA > match.winsB
+          ? match.a
+          : match.b;
+    match.status = "done";
+    advanceBracket(t);
+  } else {
+    match.status = "ready";
+    match.roomCode = null;
+  }
+}
+
+// Champion bonus: paid once, into lifetime + daily points.
+async function awardChampionBonus(ctx: Ctx, t: TournamentState) {
+  if (t.champion === null || t.bonusAwarded) return;
+  const champ = t.entrants[t.champion];
+  t.bonusAwarded = true;
+  if (!champ || champ.isBot) return;
+  const player = {
+    key: champ.key,
+    name: champ.name,
+    avatar: champ.avatar,
+    avatarKey: champ.avatarKey,
+    isBot: false,
+    left: false,
+    hand: [],
+    score: 0,
+    wins: 0,
+    unoArmed: false,
+    unoSettled: false,
+    shareHandWithPlaced: false,
+    place: null,
+    roundPoints: 0,
+  } as Player;
+  await bumpPlayerStats(ctx, player, {
+    wins: 0,
+    games: 0,
+    abandoned: 0,
+    points: TOURNAMENT_BONUS_POINTS,
+  });
+  await recordDaily(ctx, player, {
+    wins: 0,
+    games: 0,
+    points: TOURNAMENT_BONUS_POINTS,
+  });
+}
+
 // Called from saveRoom after a finished tournament match commits (the
 // tournamentRecorded flag is already persisted with the room). Retries on
 // bracket conflicts so simultaneous match finishes both land.
@@ -2046,9 +2220,8 @@ async function recordTournamentWinner(ctx: Ctx, state: GameState) {
       const { row, t } = await loadTournament(ctx, state.tournament.code);
       const match = t.matches.find((m) => m.id === state.tournament?.matchId);
       if (!match || match.status === "done") return;
-      match.winner = winnerEntrant;
-      match.status = "done";
-      advanceBracket(t);
+      recordMatchGame(t, match, winnerEntrant);
+      await awardChampionBonus(ctx, t);
       await saveTournament(ctx, row, t);
       return;
     } catch (e) {
@@ -2100,9 +2273,12 @@ async function advanceTournamentBots(ctx: Ctx, tRow: TournamentRow, t: Tournamen
           // Reconcile: the room finished but the bracket never recorded it
           // (a save raced or failed) — record it now so the bracket can
           // never stall on a finished match.
-          match.winner = state.tournament?.entrants[state.winnerSeat] ?? null;
-          match.status = "done";
-          advanceBracket(t);
+          recordMatchGame(
+            t,
+            match,
+            state.tournament?.entrants[state.winnerSeat] ?? null,
+          );
+          await awardChampionBonus(ctx, t);
           touched = true;
           continue;
         }
@@ -2157,7 +2333,14 @@ async function advanceTournamentBots(ctx: Ctx, tRow: TournamentRow, t: Tournamen
       const fresh = await loadTournament(ctx, tRow.code);
       for (const m of t.matches) {
         const fm = fresh.t.matches.find((x) => x.id === m.id);
-        if (fm && m.status === "done" && fm.status !== "done") {
+        if (fm && (m.winsA + m.winsB) > (fm.winsA + fm.winsB)) {
+          fm.winsA = m.winsA;
+          fm.winsB = m.winsB;
+          fm.winner = m.winner;
+          fm.status = m.status;
+          if (m.status === "ready") fm.roomCode = null;
+        }
+        if (m.status === "done" && fm && fm.status !== "done") {
           fm.winner = m.winner;
           fm.status = "done";
         }
@@ -2167,6 +2350,7 @@ async function advanceTournamentBots(ctx: Ctx, tRow: TournamentRow, t: Tournamen
         }
       }
       advanceBracket(fresh.t);
+      await awardChampionBonus(ctx, fresh.t);
       fresh.t.lastBotAdvance = now;
       await saveTournament(ctx, fresh.row, fresh.t);
       Object.assign(t, fresh.t);
@@ -2503,8 +2687,28 @@ interface FcmServiceAccount {
   privateKeyPem: string;
 }
 
-function fcmServiceAccount(ctx: Ctx): FcmServiceAccount | null {
-  const raw = (ctx as { fcmServiceAccount?: unknown }).fcmServiceAccount;
+async function fcmServiceAccount(
+  ctx: Ctx,
+): Promise<FcmServiceAccount | null> {
+  let raw = (ctx as { fcmServiceAccount?: unknown }).fcmServiceAccount;
+  if (!raw || typeof raw !== "object") {
+    // Muse Space: the owner saves the service-account JSON once via
+    // setFcmServiceAccount; it lives only in server_config and is
+    // never returned to any client.
+    try {
+      const db = ctx.db<typeof schema>();
+      const row = (
+        await db
+          .select()
+          .from(schema.serverConfig)
+          .where(eq(schema.serverConfig.key, "fcm_service_account"))
+          .limit(1)
+      )[0];
+      if (row?.value) raw = JSON.parse(row.value) as unknown;
+    } catch {
+      return null;
+    }
+  }
   if (!raw || typeof raw !== "object") return null;
   const sa = raw as Record<string, unknown>;
   const projectId = sa.project_id;
@@ -2612,7 +2816,7 @@ async function sendFcmToUser(
   payload: { title: string; body: string; inviteId: number | null },
 ): Promise<void> {
   try {
-    const sa = fcmServiceAccount(ctx);
+    const sa = await fcmServiceAccount(ctx);
     if (!sa) return;
     const db = ctx.db<typeof schema>();
     const rows = await db
@@ -2702,18 +2906,45 @@ async function sendPushToUser(
 // JWKS, issuer, audience (our OAuth client ID) and expiry — and only
 // then links/returns the game identity that Google account owns.
 // No password, no client secret, and the token is never stored.
-// The OAuth client ID is injected by the standalone server from its
-// GOOGLE_CLIENT_ID env var (see render-deploy/README.md); without it
-// (Muse Space, where the viewer is already signed in) account
-// sign-in reports itself unconfigured and guest play is unchanged.
+// The OAuth client ID comes from the standalone server's
+// GOOGLE_CLIENT_ID env var (see render-deploy/README.md) or, in the
+// Muse Space, from server_config via the owner-only
+// setGoogleClientId action. Without one, account sign-in reports
+// itself unconfigured and guest play is unchanged. Owner/peer viewers
+// already have a persistent Muse identity; Gmail sign-in is for
+// guest players opening the game in an Android or desktop browser.
 
-function googleClientId(ctx: Ctx): string | null {
+const GOOGLE_CLIENT_ID_RE = /^[0-9]+-[a-z0-9]+\.apps\.googleusercontent\.com$/;
+
+async function googleClientId(ctx: Ctx): Promise<string | null> {
   const raw = (ctx as { googleClientId?: unknown }).googleClientId;
-  if (typeof raw !== "string") return null;
-  const value = raw.trim();
-  return /^[0-9]+-[a-z0-9]+\.apps\.googleusercontent\.com$/.test(value)
-    ? value
-    : null;
+  if (typeof raw === "string" && GOOGLE_CLIENT_ID_RE.test(raw.trim()))
+    return raw.trim();
+  // Muse Space: no env injection, so the owner saves the OAuth web
+  // client ID once (setGoogleClientId) and it lives in server_config.
+  // The client ID is public by design — it ships to every browser that
+  // renders the sign-in button; the secret never exists here.
+  try {
+    const db = ctx.db<typeof schema>();
+    const row = (
+      await db
+        .select()
+        .from(schema.serverConfig)
+        .where(eq(schema.serverConfig.key, "google_client_id"))
+        .limit(1)
+    )[0];
+    if (row) {
+      const value = row.value.trim();
+      return GOOGLE_CLIENT_ID_RE.test(value) ? value : null;
+    }
+    // The owner's own OAuth web client ID, provided by the owner for
+    // this game (public by design — it ships to every browser). An
+    // owner-saved value above overrides it; saving an empty string
+    // turns Gmail sign-in off again.
+    return "508990332468-qbv7pt4oid90a2ijo6fdecqb110gh9on.apps.googleusercontent.com";
+  } catch {
+    return null;
+  }
 }
 
 interface GoogleClaims {
@@ -2966,6 +3197,30 @@ async function mergeIdentityInto(
     .update(schema.fcmTokens)
     .set({ identityKey: toKey, updatedAt: new Date() })
     .where(eq(schema.fcmTokens.identityKey, fromKey));
+  // Carry the guest photo over if the account profile has none —
+  // otherwise signing in with Gmail made the saved photo vanish.
+  const fromProfile = (
+    await db
+      .select()
+      .from(schema.playerProfiles)
+      .where(eq(schema.playerProfiles.identityKey, fromKey))
+      .limit(1)
+  )[0];
+  if (fromProfile?.avatarKey) {
+    const toProfile = (
+      await db
+        .select()
+        .from(schema.playerProfiles)
+        .where(eq(schema.playerProfiles.identityKey, toKey))
+        .limit(1)
+    )[0];
+    if (toProfile && !toProfile.avatarKey) {
+      await db
+        .update(schema.playerProfiles)
+        .set({ avatarKey: fromProfile.avatarKey, updatedAt: new Date() })
+        .where(eq(schema.playerProfiles.identityKey, toKey));
+    }
+  }
   // The account identity keeps its own profile/public ID; the guest
   // profile row goes away (its data above already moved).
   await db
@@ -4444,12 +4699,34 @@ export const Actions = {
       const key = `avatars/${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}.${ext}`;
       await ctx.blobs.put(key, bytes, { contentType: args.mimeType });
       const avatarUrl = await ctx.blobs.getUrl(key);
-      // Keep the friend-directory photo in step right away.
+      // Keep the friend-directory photo in step right away. Upsert, not
+      // update: if no profile row exists yet (photo set before the home
+      // poll ever registered one), an update matched nothing and the
+      // photo lived only in that device's local storage — gone on the
+      // next open. Placeholder name/avatar are overwritten by the next
+      // getFriends heartbeat; best-effort so a publicId placeholder
+      // conflict can never fail the upload itself.
       const db0 = ctx.db<typeof schema>();
-      await db0
-        .update(schema.playerProfiles)
-        .set({ avatarKey: key, updatedAt: new Date() })
-        .where(eq(schema.playerProfiles.identityKey, me));
+      try {
+        await db0
+          .insert(schema.playerProfiles)
+          .values({
+            identityKey: me,
+            publicId: deterministicPublicId(me),
+            name: "খেলোয়াড়",
+            avatar: "🦊",
+            avatarKey: key,
+          })
+          .onConflictDoUpdate({
+            target: schema.playerProfiles.identityKey,
+            set: { avatarKey: key, updatedAt: new Date() },
+          });
+      } catch {
+        await db0
+          .update(schema.playerProfiles)
+          .set({ avatarKey: key, updatedAt: new Date() })
+          .where(eq(schema.playerProfiles.identityKey, me));
+      }
       // Leaderboards read the photo from stats rows: update them now or
       // the new photo would not show there until after the next game.
       await db0
@@ -4625,6 +4902,7 @@ export const Actions = {
       avatarKey: avatarKeyInput,
       title: z.string().trim().min(1).max(40).default("UNO টুর্নামেন্ট"),
       size: z.union([z.literal(2), z.literal(3), z.literal(4)]).default(4),
+      bestOf: z.union([z.literal(1), z.literal(3), z.literal(5)]).default(3),
     }),
     response: z.object({ code: z.string(), tournament: tournamentViewSchema }),
     async handler(ctx, args) {
@@ -4650,6 +4928,10 @@ export const Actions = {
         matches: [],
         champion: null,
         lastBotAdvance: 0,
+        // 2 players: always 5 games, most points wins.
+        bestOf: args.size === 2 ? 5 : args.bestOf,
+        bonusAwarded: false,
+        stage: 0,
       };
       let row: TournamentRow | undefined;
       for (let attempt = 0; attempt < 8 && !row; attempt++) {
@@ -4851,6 +5133,32 @@ export const Actions = {
       t.entrants = t.entrants.filter((e) => e.key !== me);
       await saveTournament(ctx, row, t);
       return { ok: true };
+    },
+  }),
+
+  rematchTournament: defineAction({
+    description: "Host restarts a finished tournament with the same entrants (rematch after losing).",
+    request: z.object({ clientKey, code: codeInput }),
+    response: z.object({ tournament: tournamentViewSchema }),
+    async handler(ctx, args) {
+      const me = identityKey(ctx, args.clientKey);
+      const { row, t } = await loadTournament(ctx, args.code);
+      if (row.hostKey !== me) throw new Error("শুধু হোস্ট rematch শুরু করতে পারবে");
+      if (t.phase !== "finished")
+        throw new Error("টুর্নামেন্ট শেষ হলেই rematch হবে");
+      t.entrants = shuffle(t.entrants);
+      t.matches = buildMatches(t.size, t.entrants);
+      t.champion = null;
+      t.bonusAwarded = false;
+      t.stage = 0;
+      t.phase = "playing";
+      await saveTournament(ctx, row, t);
+      try {
+        await advanceTournamentBots(ctx, row, t);
+      } catch {
+        /* bracket poll drives bot matches from here */
+      }
+      return { tournament: await tournamentView(ctx, row, t, me) };
     },
   }),
 
@@ -5128,6 +5436,8 @@ export const Actions = {
     response: z.object({
       configured: z.boolean(),
       clientId: z.string().nullable(),
+      fcmConfigured: z.boolean(),
+      isOwner: z.boolean(),
       account: z
         .object({
           email: z.string(),
@@ -5146,10 +5456,12 @@ export const Actions = {
           .where(eq(schema.googleAccounts.identityKey, me))
           .limit(1)
       )[0];
-      const clientId = googleClientId(ctx);
+      const clientId = await googleClientId(ctx);
       return {
         configured: clientId !== null,
         clientId,
+        fcmConfigured: (await fcmServiceAccount(ctx)) !== null,
+        isOwner: ctx.viewer?.isOwner === true,
         account: linked
           ? { email: linked.email, name: linked.name, picture: linked.picture }
           : null,
@@ -5177,7 +5489,7 @@ export const Actions = {
       }),
     }),
     async handler(ctx, args) {
-      const clientId = googleClientId(ctx);
+      const clientId = await googleClientId(ctx);
       if (!clientId)
         throw new Error("এই সার্ভারে Gmail account এখনো চালু হয়নি");
       const me = identityKey(ctx, args.clientKey);
@@ -5249,6 +5561,101 @@ export const Actions = {
         .delete(schema.googleAccounts)
         .where(eq(schema.googleAccounts.identityKey, me));
       return { ok: true };
+    },
+  }),
+
+  setGoogleClientId: defineAction({
+    description:
+      "Owner only: saves (or clears, with an empty string) the Google OAuth web client ID that turns on Gmail sign-in for guest players in Android and desktop browsers. The owner creates the client ID in Google Cloud Console with this game's origin as an authorized JavaScript origin, then hands the ID to Muse to save here.",
+    request: z.object({ clientId: z.string().max(120) }),
+    response: z.object({ configured: z.boolean() }),
+    async handler(ctx, args) {
+      // The owner in the page, or the owner's own Muse acting for them
+      // (the owner hands Muse the client ID in chat). Peers, guests and
+      // schedules never qualify.
+      const v = ctx.viewer;
+      const ownerOrOwnersAgent =
+        v?.isOwner === true ||
+        (v?.source === "local" && v.delegate === "agent" && !v.onBehalfOf);
+      if (!ownerOrOwnersAgent)
+        throw new Error("শুধু গেমের মালিকই এটা বদলাতে পারবে");
+      const value = args.clientId.trim();
+      if (value && !GOOGLE_CLIENT_ID_RE.test(value))
+        throw new Error("Client ID-টা ঠিক ফরম্যাটে নেই (....apps.googleusercontent.com)");
+      const db = ctx.db<typeof schema>();
+      if (!value) {
+        await db
+          .insert(schema.serverConfig)
+          .values({ key: "google_client_id", value: "" })
+          .onConflictDoUpdate({
+            target: schema.serverConfig.key,
+            set: { value: "" },
+          });
+      } else {
+        await db
+          .insert(schema.serverConfig)
+          .values({ key: "google_client_id", value })
+          .onConflictDoUpdate({
+            target: schema.serverConfig.key,
+            set: { value },
+          });
+      }
+      ctx.invalidateQueries();
+      return { configured: value.length > 0 };
+    },
+  }),
+
+  setFcmServiceAccount: defineAction({
+    description:
+      "Owner only: saves the Firebase Admin SDK service-account JSON (secret) server-side so friend invites can push to the Android app via FCM even when the game is closed. The credential is stored only in server_config and never returned to any client.",
+    request: z.object({ serviceAccountJson: z.string().max(20000) }),
+    response: z.object({ configured: z.boolean(), projectId: z.string() }),
+    async handler(ctx, args) {
+      const v = ctx.viewer;
+      const ownerOrOwnersAgent =
+        v?.isOwner === true ||
+        (v?.source === "local" && v.delegate === "agent" && !v.onBehalfOf);
+      if (!ownerOrOwnersAgent)
+        throw new Error("শুধু গেমের মালিকই এটা বদলাতে পারবে");
+      let parsed: Record<string, unknown>;
+      try {
+        parsed = JSON.parse(args.serviceAccountJson) as Record<
+          string,
+          unknown
+        >;
+      } catch {
+        throw new Error("JSON file-টা ঠিক নেই");
+      }
+      const projectId = parsed.project_id;
+      const clientEmail = parsed.client_email;
+      const privateKey = parsed.private_key;
+      if (
+        typeof projectId !== "string" ||
+        !/^[a-z0-9-]+$/.test(projectId) ||
+        typeof clientEmail !== "string" ||
+        !clientEmail.includes("@") ||
+        typeof privateKey !== "string" ||
+        !privateKey.includes("BEGIN PRIVATE KEY")
+      )
+        throw new Error(
+          "এটা Firebase Admin SDK service account JSON নয় (project_id/client_email/private_key নেই)",
+        );
+      const db = ctx.db<typeof schema>();
+      const value = JSON.stringify({
+        project_id: projectId,
+        client_email: clientEmail,
+        private_key: privateKey,
+      });
+      await db
+        .insert(schema.serverConfig)
+        .values({ key: "fcm_service_account", value })
+        .onConflictDoUpdate({
+          target: schema.serverConfig.key,
+          set: { value },
+        });
+      fcmTokenCache = null;
+      fcmTokenFailureUntil = 0;
+      return { configured: true, projectId };
     },
   }),
 

@@ -8444,7 +8444,19 @@ var GIF_IDS = [
   "vlove",
   "vfire",
   "vdarun",
-  "vcry"
+  "vcry",
+  "dhakka",
+  "ultapalta",
+  "bapre",
+  "sera",
+  "ahare",
+  "rag",
+  "moja",
+  "champion",
+  "boka",
+  "tali",
+  "wow",
+  "thanda"
 ];
 var LEVEL_TITLES = [
   [1, "নতুন খেলোয়াড়"],
@@ -9100,7 +9112,7 @@ async function loadRoom(ctx, code) {
   state.settings = Object.assign({
     cardsPerPlayer: 8,
     maxPlayers: 4,
-    timerSec: 30,
+    timerSec: 0,
     stacking: true,
     isPublic: false,
     drawUntilPlayable: false,
@@ -9200,7 +9212,7 @@ async function bumpPlayerStats(ctx, player, delta) {
     set: {
       name: player.name,
       avatar: player.avatar,
-      avatarKey: player.avatarKey ?? null,
+      ...player.avatarKey ? { avatarKey: player.avatarKey } : {},
       wins: sql`${playerStats.wins} + ${delta.wins}`,
       games: sql`${playerStats.games} + ${delta.games}`,
       abandoned: sql`${playerStats.abandoned} + ${delta.abandoned}`,
@@ -9272,7 +9284,7 @@ async function recordDaily(ctx, player, delta) {
     set: {
       name: player.name,
       avatar: player.avatar,
-      avatarKey: player.avatarKey ?? null,
+      ...player.avatarKey ? { avatarKey: player.avatarKey } : {},
       wins: sql`${dailyStats.wins} + ${delta.wins}`,
       games: sql`${dailyStats.games} + ${delta.games}`,
       points: sql`${dailyStats.points} + ${delta.points}`,
@@ -9624,6 +9636,7 @@ function requireTurn(state, me) {
     throw new Error("এখন তোমার চাল না");
   return seat;
 }
+var TOURNAMENT_BONUS_POINTS = 100;
 function tournamentRounds(size) {
   if (size <= 2)
     return 1;
@@ -9632,54 +9645,115 @@ function tournamentRounds(size) {
   return Math.log2(size);
 }
 function buildMatches(size, entrants) {
-  if (size === 3) {
-    return [
-      { id: "r0m0", round: 0, slot: 0, a: 0, b: 1, winner: null, roomCode: null, status: "ready" },
-      { id: "r1m0", round: 1, slot: 0, a: 2, b: null, winner: null, roomCode: null, status: "waiting" }
-    ];
-  }
-  const rounds = tournamentRounds(size);
   const matches = [];
-  for (let round = 0;round < rounds; round++) {
-    const count = size / Math.pow(2, round + 1);
-    for (let slot = 0;slot < count; slot++) {
+  let slot = 0;
+  for (let a = 0;a < size; a++) {
+    for (let b = a + 1;b < size; b++) {
       matches.push({
-        id: `r${round}m${slot}`,
-        round,
-        slot,
-        a: round === 0 ? slot * 2 : null,
-        b: round === 0 ? slot * 2 + 1 : null,
+        id: `r0m${slot}`,
+        round: 0,
+        slot: slot++,
+        a,
+        b,
         winner: null,
         roomCode: null,
-        status: round === 0 ? "ready" : "waiting"
+        status: "ready",
+        winsA: 0,
+        winsB: 0,
+        stage: 0
       });
     }
   }
   return matches;
 }
-function advanceBracket(t) {
-  const rounds = tournamentRounds(t.size);
+function tournamentStandings(t, stage) {
+  const rows = t.entrants.map((_, index) => ({
+    index,
+    gameWins: 0,
+    seriesWins: 0,
+    points: 0
+  }));
   for (const m of t.matches) {
-    if (m.status !== "done" || m.winner === null)
+    if (stage !== undefined && (m.stage ?? 0) !== stage)
       continue;
-    if (m.round === rounds - 1) {
-      t.champion = m.winner;
-      t.phase = "finished";
-      continue;
-    }
-    const next = t.matches.find((x) => x.round === m.round + 1 && x.slot === Math.floor(m.slot / 2));
-    if (!next)
-      continue;
-    if (t.size === 3)
-      next.b = m.winner;
-    else if (m.slot % 2 === 0)
-      next.a = m.winner;
-    else
-      next.b = m.winner;
-    if (next.a !== null && next.b !== null && next.status === "waiting") {
-      next.status = "ready";
+    const rowA = m.a !== null ? rows[m.a] : undefined;
+    const rowB = m.b !== null ? rows[m.b] : undefined;
+    if (rowA)
+      rowA.gameWins += m.winsA;
+    if (rowB)
+      rowB.gameWins += m.winsB;
+    const rowW = m.status === "done" && m.winner !== null ? rows[m.winner] : undefined;
+    if (rowW) {
+      rowW.seriesWins += 1;
+      const loserWins = m.winner === m.a ? m.winsB : m.winsA;
+      if (loserWins === 0 && m.winsA + m.winsB > 1)
+        rowW.points += 10;
     }
   }
+  for (const r of rows)
+    r.points += r.gameWins * 10 + r.seriesWins * 15;
+  return rows;
+}
+function rankedStandings(t, stage) {
+  return tournamentStandings(t, stage).sort((x, y) => y.points - x.points || y.seriesWins - x.seriesWins || y.gameWins - x.gameWins || x.index - y.index);
+}
+function advanceBracket(t) {
+  if (t.matches.some((m) => m.a === null || m.b === null)) {
+    const rounds = tournamentRounds(t.size);
+    for (const m of t.matches) {
+      if (m.status !== "done" || m.winner === null)
+        continue;
+      if (m.round === rounds - 1) {
+        t.champion = m.winner;
+        t.phase = "finished";
+        continue;
+      }
+      const next = t.matches.find((x) => x.round === m.round + 1 && x.slot === Math.floor(m.slot / 2));
+      if (!next)
+        continue;
+      if (t.size === 3)
+        next.b = m.winner;
+      else if (m.slot % 2 === 0)
+        next.a = m.winner;
+      else
+        next.b = m.winner;
+      if (next.a !== null && next.b !== null && next.status === "waiting")
+        next.status = "ready";
+    }
+    return;
+  }
+  const stage = t.stage ?? 0;
+  const stageMatches = t.matches.filter((m) => (m.stage ?? 0) === stage);
+  if (stageMatches.length === 0)
+    return;
+  if (!stageMatches.every((m) => m.status === "done"))
+    return;
+  if (stage === 0 && t.size > 2) {
+    const qualifiers = rankedStandings(t, 0).slice(0, t.size - 1).map((r) => r.index);
+    let slot = t.matches.length;
+    for (let i = 0;i < qualifiers.length; i++) {
+      for (let j = i + 1;j < qualifiers.length; j++) {
+        t.matches.push({
+          id: `f${slot}`,
+          round: 1,
+          slot: slot++,
+          a: qualifiers[i] ?? null,
+          b: qualifiers[j] ?? null,
+          winner: null,
+          roomCode: null,
+          status: "ready",
+          winsA: 0,
+          winsB: 0,
+          stage: 1
+        });
+      }
+    }
+    t.stage = 1;
+    return;
+  }
+  const rows = rankedStandings(t, stage);
+  t.champion = rows[0]?.index ?? null;
+  t.phase = "finished";
 }
 async function loadTournament(ctx, code) {
   const db = ctx.db();
@@ -9695,6 +9769,14 @@ async function loadTournament(ctx, code) {
   t.matches = Array.isArray(t.matches) ? t.matches : [];
   t.champion ??= null;
   t.lastBotAdvance ??= 0;
+  t.bestOf = t.bestOf === 3 || t.bestOf === 5 ? t.bestOf : 1;
+  t.bonusAwarded ??= false;
+  t.stage = typeof t.stage === "number" ? t.stage : 0;
+  for (const m of t.matches) {
+    m.winsA = typeof m.winsA === "number" ? m.winsA : 0;
+    m.winsB = typeof m.winsB === "number" ? m.winsB : 0;
+    m.stage = typeof m.stage === "number" ? m.stage : 0;
+  }
   for (const e of t.entrants)
     e.avatarKey ??= null;
   return { row, t };
@@ -9717,6 +9799,9 @@ var tournamentViewSchema = object({
   isHost: boolean2(),
   myEntrant: number2(),
   champion: number2().nullable(),
+  bestOf: number2(),
+  bonusPoints: number2(),
+  stage: number2(),
   entrants: array(object({
     index: number2(),
     name: string2(),
@@ -9725,6 +9810,10 @@ var tournamentViewSchema = object({
     isBot: boolean2(),
     isMe: boolean2(),
     level: number2(),
+    points: number2(),
+    finalPoints: number2(),
+    gameWins: number2(),
+    seriesWins: number2(),
     stats: publicStatsSchema.nullable()
   })),
   matches: array(object({
@@ -9735,7 +9824,10 @@ var tournamentViewSchema = object({
     b: number2().nullable(),
     winner: number2().nullable(),
     roomCode: string2().nullable(),
-    status: _enum(["waiting", "ready", "playing", "done"])
+    status: _enum(["waiting", "ready", "playing", "done"]),
+    winsA: number2(),
+    winsB: number2(),
+    stage: number2()
   }))
 });
 async function tournamentView(ctx, row, t, me) {
@@ -9752,7 +9844,14 @@ async function tournamentView(ctx, row, t, me) {
     isHost: row.hostKey === me,
     myEntrant: t.entrants.findIndex((e) => e.key === me),
     champion: t.champion,
+    bestOf: t.bestOf || 1,
+    bonusPoints: TOURNAMENT_BONUS_POINTS,
+    stage: t.stage ?? 0,
     entrants: t.entrants.map((e, index) => ({
+      points: tournamentStandings(t)[index]?.points ?? 0,
+      finalPoints: tournamentStandings(t, 1)[index]?.points ?? 0,
+      gameWins: tournamentStandings(t)[index]?.gameWins ?? 0,
+      seriesWins: tournamentStandings(t)[index]?.seriesWins ?? 0,
       index,
       name: e.name,
       avatar: e.avatar,
@@ -9841,6 +9940,59 @@ async function ensureMatchRoom(ctx, tRow, t, match) {
   await saveRoom(ctx, row, state);
   return { row, state };
 }
+function recordMatchGame(t, match, winnerEntrant) {
+  if (winnerEntrant === null || match.status === "done")
+    return;
+  if (winnerEntrant === match.a)
+    match.winsA += 1;
+  else if (winnerEntrant === match.b)
+    match.winsB += 1;
+  else
+    return;
+  if (match.winsA + match.winsB >= (t.bestOf || 1)) {
+    match.winner = match.winsA === match.winsB ? winnerEntrant : match.winsA > match.winsB ? match.a : match.b;
+    match.status = "done";
+    advanceBracket(t);
+  } else {
+    match.status = "ready";
+    match.roomCode = null;
+  }
+}
+async function awardChampionBonus(ctx, t) {
+  if (t.champion === null || t.bonusAwarded)
+    return;
+  const champ = t.entrants[t.champion];
+  t.bonusAwarded = true;
+  if (!champ || champ.isBot)
+    return;
+  const player = {
+    key: champ.key,
+    name: champ.name,
+    avatar: champ.avatar,
+    avatarKey: champ.avatarKey,
+    isBot: false,
+    left: false,
+    hand: [],
+    score: 0,
+    wins: 0,
+    unoArmed: false,
+    unoSettled: false,
+    shareHandWithPlaced: false,
+    place: null,
+    roundPoints: 0
+  };
+  await bumpPlayerStats(ctx, player, {
+    wins: 0,
+    games: 0,
+    abandoned: 0,
+    points: TOURNAMENT_BONUS_POINTS
+  });
+  await recordDaily(ctx, player, {
+    wins: 0,
+    games: 0,
+    points: TOURNAMENT_BONUS_POINTS
+  });
+}
 async function recordTournamentWinner(ctx, state) {
   if (state.phase !== "finished" || !state.tournament || state.winnerSeat === null)
     return;
@@ -9851,9 +10003,8 @@ async function recordTournamentWinner(ctx, state) {
       const match = t.matches.find((m) => m.id === state.tournament?.matchId);
       if (!match || match.status === "done")
         return;
-      match.winner = winnerEntrant;
-      match.status = "done";
-      advanceBracket(t);
+      recordMatchGame(t, match, winnerEntrant);
+      await awardChampionBonus(ctx, t);
       await saveTournament(ctx, row, t);
       return;
     } catch (e) {
@@ -9900,9 +10051,8 @@ async function advanceTournamentBots(ctx, tRow, t) {
       try {
         const { row, state } = await loadRoom(ctx, match.roomCode);
         if (state.phase === "finished" && state.winnerSeat !== null) {
-          match.winner = state.tournament?.entrants[state.winnerSeat] ?? null;
-          match.status = "done";
-          advanceBracket(t);
+          recordMatchGame(t, match, state.tournament?.entrants[state.winnerSeat] ?? null);
+          await awardChampionBonus(ctx, t);
           touched = true;
           continue;
         }
@@ -9939,7 +10089,15 @@ async function advanceTournamentBots(ctx, tRow, t) {
       const fresh = await loadTournament(ctx, tRow.code);
       for (const m of t.matches) {
         const fm = fresh.t.matches.find((x) => x.id === m.id);
-        if (fm && m.status === "done" && fm.status !== "done") {
+        if (fm && m.winsA + m.winsB > fm.winsA + fm.winsB) {
+          fm.winsA = m.winsA;
+          fm.winsB = m.winsB;
+          fm.winner = m.winner;
+          fm.status = m.status;
+          if (m.status === "ready")
+            fm.roomCode = null;
+        }
+        if (m.status === "done" && fm && fm.status !== "done") {
           fm.winner = m.winner;
           fm.status = "done";
         }
@@ -9950,6 +10108,7 @@ async function advanceTournamentBots(ctx, tRow, t) {
         }
       }
       advanceBracket(fresh.t);
+      await awardChampionBonus(ctx, fresh.t);
       fresh.t.lastBotAdvance = now;
       await saveTournament(ctx, fresh.row, fresh.t);
       Object.assign(t, fresh.t);
@@ -10107,8 +10266,18 @@ async function sendWebPushToUser(ctx, identityKey, payload) {
     }));
   } catch {}
 }
-function fcmServiceAccount(ctx) {
-  const raw = ctx.fcmServiceAccount;
+async function fcmServiceAccount(ctx) {
+  let raw = ctx.fcmServiceAccount;
+  if (!raw || typeof raw !== "object") {
+    try {
+      const db = ctx.db();
+      const row = (await db.select().from(serverConfig).where(eq(serverConfig.key, "fcm_service_account")).limit(1))[0];
+      if (row?.value)
+        raw = JSON.parse(row.value);
+    } catch {
+      return null;
+    }
+  }
   if (!raw || typeof raw !== "object")
     return null;
   const sa = raw;
@@ -10170,7 +10339,7 @@ async function fcmAccessToken(sa) {
 }
 async function sendFcmToUser(ctx, identityKey, payload) {
   try {
-    const sa = fcmServiceAccount(ctx);
+    const sa = await fcmServiceAccount(ctx);
     if (!sa)
       return;
     const db = ctx.db();
@@ -10223,12 +10392,22 @@ async function sendPushToUser(ctx, identityKey, payload) {
     sendFcmToUser(ctx, identityKey, payload)
   ]);
 }
-function googleClientId(ctx) {
+var GOOGLE_CLIENT_ID_RE = /^[0-9]+-[a-z0-9]+\.apps\.googleusercontent\.com$/;
+async function googleClientId(ctx) {
   const raw = ctx.googleClientId;
-  if (typeof raw !== "string")
+  if (typeof raw === "string" && GOOGLE_CLIENT_ID_RE.test(raw.trim()))
+    return raw.trim();
+  try {
+    const db = ctx.db();
+    const row = (await db.select().from(serverConfig).where(eq(serverConfig.key, "google_client_id")).limit(1))[0];
+    if (row) {
+      const value = row.value.trim();
+      return GOOGLE_CLIENT_ID_RE.test(value) ? value : null;
+    }
+    return "508990332468-qbv7pt4oid90a2ijo6fdecqb110gh9on.apps.googleusercontent.com";
+  } catch {
     return null;
-  const value = raw.trim();
-  return /^[0-9]+-[a-z0-9]+\.apps\.googleusercontent\.com$/.test(value) ? value : null;
+  }
 }
 var googleJwksCache = null;
 async function verifyGoogleIdToken(idToken, clientId) {
@@ -10343,6 +10522,13 @@ async function mergeIdentityInto(ctx, fromKey, toKey) {
   await db.update(gameInvites).set({ toKey }).where(eq(gameInvites.toKey, fromKey));
   await db.update(pushSubscriptions).set({ identityKey: toKey, updatedAt: new Date }).where(eq(pushSubscriptions.identityKey, fromKey));
   await db.update(fcmTokens).set({ identityKey: toKey, updatedAt: new Date }).where(eq(fcmTokens.identityKey, fromKey));
+  const fromProfile = (await db.select().from(playerProfiles).where(eq(playerProfiles.identityKey, fromKey)).limit(1))[0];
+  if (fromProfile?.avatarKey) {
+    const toProfile = (await db.select().from(playerProfiles).where(eq(playerProfiles.identityKey, toKey)).limit(1))[0];
+    if (toProfile && !toProfile.avatarKey) {
+      await db.update(playerProfiles).set({ avatarKey: fromProfile.avatarKey, updatedAt: new Date }).where(eq(playerProfiles.identityKey, toKey));
+    }
+  }
   await db.delete(playerProfiles).where(eq(playerProfiles.identityKey, fromKey));
 }
 var friendPersonSchema = object({
@@ -11361,7 +11547,20 @@ var Actions = {
       await ctx.blobs.put(key, bytes, { contentType: args.mimeType });
       const avatarUrl = await ctx.blobs.getUrl(key);
       const db0 = ctx.db();
-      await db0.update(playerProfiles).set({ avatarKey: key, updatedAt: new Date }).where(eq(playerProfiles.identityKey, me));
+      try {
+        await db0.insert(playerProfiles).values({
+          identityKey: me,
+          publicId: deterministicPublicId(me),
+          name: "খেলোয়াড়",
+          avatar: "\uD83E\uDD8A",
+          avatarKey: key
+        }).onConflictDoUpdate({
+          target: playerProfiles.identityKey,
+          set: { avatarKey: key, updatedAt: new Date }
+        });
+      } catch {
+        await db0.update(playerProfiles).set({ avatarKey: key, updatedAt: new Date }).where(eq(playerProfiles.identityKey, me));
+      }
       await db0.update(playerStats).set({ avatarKey: key, updatedAt: new Date }).where(eq(playerStats.identityKey, me));
       await db0.update(dailyStats).set({ avatarKey: key, updatedAt: new Date }).where(eq(dailyStats.identityKey, me));
       let room = null;
@@ -11475,7 +11674,8 @@ var Actions = {
       avatar: avatarInput,
       avatarKey: avatarKeyInput,
       title: string2().trim().min(1).max(40).default("UNO টুর্নামেন্ট"),
-      size: union2([literal(2), literal(3), literal(4)]).default(4)
+      size: union2([literal(2), literal(3), literal(4)]).default(4),
+      bestOf: union2([literal(1), literal(3), literal(5)]).default(3)
     }),
     response: object({ code: string2(), tournament: tournamentViewSchema }),
     async handler(ctx, args) {
@@ -11498,7 +11698,10 @@ var Actions = {
         ],
         matches: [],
         champion: null,
-        lastBotAdvance: 0
+        lastBotAdvance: 0,
+        bestOf: args.size === 2 ? 5 : args.bestOf,
+        bonusAwarded: false,
+        stage: 0
       };
       let row;
       for (let attempt = 0;attempt < 8 && !row; attempt++) {
@@ -11696,6 +11899,30 @@ var Actions = {
       return { ok: true };
     }
   }),
+  rematchTournament: defineAction({
+    description: "Host restarts a finished tournament with the same entrants (rematch after losing).",
+    request: object({ clientKey, code: codeInput }),
+    response: object({ tournament: tournamentViewSchema }),
+    async handler(ctx, args) {
+      const me = identityKey(ctx, args.clientKey);
+      const { row, t } = await loadTournament(ctx, args.code);
+      if (row.hostKey !== me)
+        throw new Error("শুধু হোস্ট rematch শুরু করতে পারবে");
+      if (t.phase !== "finished")
+        throw new Error("টুর্নামেন্ট শেষ হলেই rematch হবে");
+      t.entrants = shuffle(t.entrants);
+      t.matches = buildMatches(t.size, t.entrants);
+      t.champion = null;
+      t.bonusAwarded = false;
+      t.stage = 0;
+      t.phase = "playing";
+      await saveTournament(ctx, row, t);
+      try {
+        await advanceTournamentBots(ctx, row, t);
+      } catch {}
+      return { tournament: await tournamentView(ctx, row, t, me) };
+    }
+  }),
   voiceSignal: defineAction({
     description: "Relays one WebRTC voice signaling message (offer, answer, ICE, restart request, mic-reset request, presence, leave) to another seat; spectators use seats 100+ and may listen in.",
     request: object({
@@ -11866,6 +12093,8 @@ var Actions = {
     response: object({
       configured: boolean2(),
       clientId: string2().nullable(),
+      fcmConfigured: boolean2(),
+      isOwner: boolean2(),
       account: object({
         email: string2(),
         name: string2(),
@@ -11876,10 +12105,12 @@ var Actions = {
       const me = identityKey(ctx, args.clientKey);
       const db = ctx.db();
       const linked = (await db.select().from(googleAccounts).where(eq(googleAccounts.identityKey, me)).limit(1))[0];
-      const clientId = googleClientId(ctx);
+      const clientId = await googleClientId(ctx);
       return {
         configured: clientId !== null,
         clientId,
+        fcmConfigured: await fcmServiceAccount(ctx) !== null,
+        isOwner: ctx.viewer?.isOwner === true,
         account: linked ? { email: linked.email, name: linked.name, picture: linked.picture } : null
       };
     }
@@ -11900,7 +12131,7 @@ var Actions = {
       })
     }),
     async handler(ctx, args) {
-      const clientId = googleClientId(ctx);
+      const clientId = await googleClientId(ctx);
       if (!clientId)
         throw new Error("এই সার্ভারে Gmail account এখনো চালু হয়নি");
       const me = identityKey(ctx, args.clientKey);
@@ -11947,6 +12178,69 @@ var Actions = {
       const db = ctx.db();
       await db.delete(googleAccounts).where(eq(googleAccounts.identityKey, me));
       return { ok: true };
+    }
+  }),
+  setGoogleClientId: defineAction({
+    description: "Owner only: saves (or clears, with an empty string) the Google OAuth web client ID that turns on Gmail sign-in for guest players in Android and desktop browsers. The owner creates the client ID in Google Cloud Console with this game's origin as an authorized JavaScript origin, then hands the ID to Muse to save here.",
+    request: object({ clientId: string2().max(120) }),
+    response: object({ configured: boolean2() }),
+    async handler(ctx, args) {
+      const v = ctx.viewer;
+      const ownerOrOwnersAgent = v?.isOwner === true || v?.source === "local" && v.delegate === "agent" && !v.onBehalfOf;
+      if (!ownerOrOwnersAgent)
+        throw new Error("শুধু গেমের মালিকই এটা বদলাতে পারবে");
+      const value = args.clientId.trim();
+      if (value && !GOOGLE_CLIENT_ID_RE.test(value))
+        throw new Error("Client ID-টা ঠিক ফরম্যাটে নেই (....apps.googleusercontent.com)");
+      const db = ctx.db();
+      if (!value) {
+        await db.insert(serverConfig).values({ key: "google_client_id", value: "" }).onConflictDoUpdate({
+          target: serverConfig.key,
+          set: { value: "" }
+        });
+      } else {
+        await db.insert(serverConfig).values({ key: "google_client_id", value }).onConflictDoUpdate({
+          target: serverConfig.key,
+          set: { value }
+        });
+      }
+      ctx.invalidateQueries();
+      return { configured: value.length > 0 };
+    }
+  }),
+  setFcmServiceAccount: defineAction({
+    description: "Owner only: saves the Firebase Admin SDK service-account JSON (secret) server-side so friend invites can push to the Android app via FCM even when the game is closed. The credential is stored only in server_config and never returned to any client.",
+    request: object({ serviceAccountJson: string2().max(20000) }),
+    response: object({ configured: boolean2(), projectId: string2() }),
+    async handler(ctx, args) {
+      const v = ctx.viewer;
+      const ownerOrOwnersAgent = v?.isOwner === true || v?.source === "local" && v.delegate === "agent" && !v.onBehalfOf;
+      if (!ownerOrOwnersAgent)
+        throw new Error("শুধু গেমের মালিকই এটা বদলাতে পারবে");
+      let parsed;
+      try {
+        parsed = JSON.parse(args.serviceAccountJson);
+      } catch {
+        throw new Error("JSON file-টা ঠিক নেই");
+      }
+      const projectId = parsed.project_id;
+      const clientEmail = parsed.client_email;
+      const privateKey = parsed.private_key;
+      if (typeof projectId !== "string" || !/^[a-z0-9-]+$/.test(projectId) || typeof clientEmail !== "string" || !clientEmail.includes("@") || typeof privateKey !== "string" || !privateKey.includes("BEGIN PRIVATE KEY"))
+        throw new Error("এটা Firebase Admin SDK service account JSON নয় (project_id/client_email/private_key নেই)");
+      const db = ctx.db();
+      const value = JSON.stringify({
+        project_id: projectId,
+        client_email: clientEmail,
+        private_key: privateKey
+      });
+      await db.insert(serverConfig).values({ key: "fcm_service_account", value }).onConflictDoUpdate({
+        target: serverConfig.key,
+        set: { value }
+      });
+      fcmTokenCache = null;
+      fcmTokenFailureUntil = 0;
+      return { configured: true, projectId };
     }
   }),
   getFriends: defineAction({

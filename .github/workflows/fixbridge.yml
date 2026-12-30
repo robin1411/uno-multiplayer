@@ -1,0 +1,44 @@
+name: Fix bridge
+on: workflow_dispatch
+permissions:
+  contents: write
+jobs:
+  fix:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Patch bridge back unpack
+        run: |
+          python3 - <<'PY'
+          import re
+          p='.github/workflows/build-apk-native.yml'; s=open(p).read()
+          NEW=r'''@JavascriptInterface public void signIn(){ runOnUiThread(()->web.evaluateJavascript("(window.__GOOGLE_CLIENT_ID__||window.GOOGLE_CLIENT_ID||(document.querySelector('meta[name=google-client-id]')||{}).content||'')",v->{ String cid=v==null?"":v.replace("\"",""); launchGoogle(cid); })); }
+            @JavascriptInterface public void signIn(String cid){ launchGoogle(cid); }
+            void launchGoogle(String cid){ runOnUiThread(()->{ try{ GoogleSignInOptions.Builder b=new GoogleSignInOptions.Builder(GoogleSignInOptions.DEFAULT_SIGN_IN).requestEmail().requestProfile(); if(cid!=null&&cid.trim().length()>10) b.requestIdToken(cid.trim()); startActivityForResult(GoogleSignIn.getClient(this,b.build()).getSignInIntent(),9001);}catch(Exception e){cb("google",false,e.getMessage());}}); }'''
+          s,n=re.subn(r'@JavascriptInterface public void signIn\(\)\{[^\n]*', lambda m: NEW, s); assert n==1, ('signIn',n)
+          old='o.put("id",a.getId());'; assert old in s, 'id put'
+          s=s.replace(old, old+' o.put("idToken",a.getIdToken()==null?"":a.getIdToken()); o.put("credential",a.getIdToken()==null?"":a.getIdToken());')
+          s=re.sub(r'versionCode \d+','versionCode 11',s); s=re.sub(r'versionName "[^"]*"','versionName "1.1"',s)
+          open(p,'w').write(s); print('native patched')
+          p='android-fcm-patch.py'; s=open(p).read()
+          old='onBackPressed(){ if(web!=null&&web.canGoBack()){ web.goBack(); return; } long now='
+          assert old in s, 'back old'
+          NEWB=r'''onBackPressed(){ if(web!=null){ web.evaluateJavascript("(function(){try{return !!(window.__unoBack&&window.__unoBack())}catch(e){return false}})()",v->{ if("true".equals(v)) return; if(web.canGoBack()){web.goBack();return;} long n2=System.currentTimeMillis(); if(n2-lastBack<2000){finish();}else{lastBack=n2;Toast.makeText(MainActivity.this,"Press back again to exit",Toast.LENGTH_SHORT).show();} }); return; } long now='''
+          s=s.replace(old,NEWB); open(p,'w').write(s); print('back patched')
+          p='.github/workflows/unpack-latest4.yml'; s=open(p).read()
+          if 'render-pkg' not in s:
+              old='SRC=/tmp/pkg\n'; assert old in s, 'src'
+              add='SRC=/tmp/pkg\n          if [ -d /tmp/pkg/render-pkg ]; then SRC=/tmp/pkg/render-pkg; fi\n          if [ -d "$SRC/render-pkg" ]; then SRC="$SRC/render-pkg"; fi\n          echo "SRC=$SRC"; find "$SRC" -maxdepth 2 | head -100\n'
+              s=s.replace(old,add,1)
+          if 'node --check' not in s:
+              s=s.replace('git add -A', 'for f in server.mjs render-deploy/server.mjs; do if [ -f "$f" ]; then node --check "$f" && echo "OK $f"; fi; done\n          grep -RIl "UnoNative" public render-deploy/public 2>/dev/null || echo "WARN no UnoNative in web code"\n          grep -RIl "__unoBack" public render-deploy/public 2>/dev/null || echo "WARN no __unoBack in web code"\n          grep -RIl "idToken" public render-deploy/public server.mjs render-deploy/server.mjs 2>/dev/null || echo "WARN no idToken handling"\n          git add -A',1)
+          open(p,'w').write(s); print('unpack patched')
+          PY
+      - name: Commit and remove self
+        run: |
+          rm .github/workflows/fixbridge.yml
+          git config user.name github-actions
+          git config user.email actions@github.com
+          git add -A
+          git commit -m "Fix Gmail ID token bridge, back handler, render-pkg unpack" || echo nothing
+          git push

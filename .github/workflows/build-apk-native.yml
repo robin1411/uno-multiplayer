@@ -36,7 +36,7 @@ jobs:
           cat > android/app/build.gradle <<'EOF'
           plugins { id 'com.android.application' }
           android { namespace 'com.robin1411.unomultiplayer'; compileSdk 34
-            defaultConfig { applicationId 'com.robin1411.unomultiplayer'; minSdk 24; targetSdk 34; versionCode 10; versionName '2.0' }
+            defaultConfig { applicationId 'com.robin1411.unomultiplayer'; minSdk 24; targetSdk 34; versionCode 11; versionName '2.1' }
             signingConfigs { debug { storeFile file('../../debug.keystore'); storePassword 'android'; keyAlias 'androiddebugkey'; keyPassword 'android' } }
             buildTypes { debug { signingConfig signingConfigs.debug } } }
           dependencies {
@@ -73,8 +73,8 @@ jobs:
            private WebView web;
            PermissionRequest micReq;
            public class Bridge {
-            @JavascriptInterface public void googleSignIn(){ runOnUiThread(()->{ GoogleSignInOptions o=new GoogleSignInOptions.Builder(GoogleSignInOptions.DEFAULT_SIGN_IN).requestEmail().requestProfile().build(); startActivityForResult(GoogleSignIn.getClient(MainActivity.this,o).getSignInIntent(),2002); }); }
-            @JavascriptInterface public void gmailSignIn(){ googleSignIn(); }
+            @JavascriptInterface public void googleSignIn(String cid){ runOnUiThread(()->{ GoogleSignInOptions o=new GoogleSignInOptions.Builder(GoogleSignInOptions.DEFAULT_SIGN_IN).requestEmail().requestProfile().build(); startActivityForResult(GoogleSignIn.getClient(MainActivity.this,o).getSignInIntent(),2002); }); }
+            @JavascriptInterface public void googleSignIn() { runOnUiThread(() -> web.evaluateJavascript("(window.__GOOGLE_CLIENT_ID__||window.GOOGLE_CLIENT_ID||(document.querySelector('meta[name=google-client-id]')||{}).content||'')", v -> googleSignIn(v == null ? "" : v.replace("\"", "")))); } @JavascriptInterface public void gmailSignIn(String cid) { googleSignIn(cid); } @JavascriptInterface public void gmailSignIn(){ googleSignIn(); }
             @JavascriptInterface public void pickPhoto(){ runOnUiThread(()->{ Intent i=new Intent(Intent.ACTION_GET_CONTENT); i.setType("image/*"); i.addCategory(Intent.CATEGORY_OPENABLE); startActivityForResult(Intent.createChooser(i,"Choose photo"),2003); }); }
             @JavascriptInterface public boolean isNative(){ return true; }
            }
@@ -95,7 +95,7 @@ jobs:
            }
            void handleNative(int req,int res,Intent data){
             if(req==2003&&res==RESULT_OK&&data!=null&&data.getData()!=null){ new Thread(()->{ try{ InputStream in=getContentResolver().openInputStream(data.getData()); ByteArrayOutputStream o=new ByteArrayOutputStream(); byte[] buf=new byte[8192]; int n; while((n=in.read(buf))>0)o.write(buf,0,n); String d="data:image/jpeg;base64,"+Base64.encodeToString(o.toByteArray(),Base64.NO_WRAP); js("window.onNativePhoto&&window.onNativePhoto("+q(d)+");document.dispatchEvent(new CustomEvent('native-photo',{detail:"+q(d)+"}))"); }catch(Exception e){} }).start(); }
-            else if(req==2002){ Task<GoogleSignInAccount> t=GoogleSignIn.getSignedInAccountFromIntent(data); try{ GoogleSignInAccount a=t.getResult(ApiException.class); String payload="{email:"+q(a.getEmail())+",name:"+q(a.getDisplayName())+",photo:"+q(a.getPhotoUrl()==null?null:a.getPhotoUrl().toString())+",id:"+q(a.getId())+"}"; js("window.onNativeGoogleSignIn&&window.onNativeGoogleSignIn("+payload+");window.onGmailSignIn&&window.onGmailSignIn("+payload+");document.dispatchEvent(new CustomEvent('native-google-signin',{detail:"+payload+"}))"); }catch(Exception e){ js("window.onNativeGoogleSignInError&&window.onNativeGoogleSignInError("+q(String.valueOf(e.getMessage()))+")"); } }
+            else if(req==2002){ Task<GoogleSignInAccount> t=GoogleSignIn.getSignedInAccountFromIntent(data); try{ GoogleSignInAccount a=t.getResult(ApiException.class); String payload="{email:"+q(a.getEmail())+",name:"+q(a.getDisplayName())+",photo:"+q(a.getPhotoUrl()==null?null:a.getPhotoUrl().toString())+",id:"+q(a.getId())+",idToken:"+q(a.getIdToken())+",credential:"+q(a.getIdToken())+"}"; js("window.onNativeGoogleSignIn&&window.onNativeGoogleSignIn("+payload+");window.onGmailSignIn&&window.onGmailSignIn("+payload+");document.dispatchEvent(new CustomEvent('native-google-signin',{detail:"+payload+"}))"); }catch(Exception e){ js("window.onNativeGoogleSignInError&&window.onNativeGoogleSignInError("+q(String.valueOf(e.getMessage()))+")"); } }
            }
            @Override public void onRequestPermissionsResult(int c,String[] p,int[] g){ super.onRequestPermissionsResult(c,p,g); if(c==1001&&micReq!=null){ if(hasMic())micReq.grant(micReq.getResources()); else micReq.deny(); micReq=null; } }
            @Override public void onBackPressed() { if (web != null && web.canGoBack()) web.goBack(); else super.onBackPressed(); }

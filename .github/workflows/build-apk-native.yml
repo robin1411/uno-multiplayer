@@ -104,6 +104,7 @@ jobs:
       - name: Build APK
         run: |
           python3 android-fcm-patch.py
+          python3 android-google-patch.py
           python3 -c "import re,pathlib; p=pathlib.Path('android/app/src/main/java/com/robin1411/unomultiplayer/MainActivity.java'); t=p.read_text(); t2=re.sub(r'(protected void onActivityResult\\(int (\\w+), int (\\w+), Intent (\\w+)\\) \\{)', r'\\1 if(\\2==2002||\\2==2003){handleNative(\\2,\\3,\\4);return;}', t, count=1); import re; t2=re.sub(r'protected void onActivityResult\((\w+) (\w+),\s*(\w+) (\w+),\s*([\w.]+) (\w+)\)\s*\{', lambda m: m.group(0)+' if('+m.group(2)+'==2002||'+m.group(2)+'==2003){handleNative('+m.group(2)+','+m.group(4)+','+m.group(6)+');return;}', t2, count=1); assert '==2002||' in t2, [l for l in t2.splitlines() if 'onActivityResult' in l]; t2=t2.replace('public void onBackPressed() { long now','public void onBackPressed() { web.evaluateJavascript(\"(window.__unoBack&&window.__unoBack())\",null); long now'); p.write_text(t2)"
           cd android && gradle assembleDebug --no-daemon
       - name: Publish APK

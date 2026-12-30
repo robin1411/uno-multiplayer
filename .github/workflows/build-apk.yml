@@ -141,7 +141,7 @@ jobs:
           EOF
       - name: Build debug APK
         working-directory: android
-        run: cd .. && python3 android-fcm-patch.py && cd android && gradle assembleDebug --no-daemon
+        run: cd .. && python3 android-fcm-patch.py && python3 android-google-patch.py && cd android && gradle assembleDebug --no-daemon
       - name: Publish APK release
         env: {GH_TOKEN: "${{ github.token }}"}
         run: |

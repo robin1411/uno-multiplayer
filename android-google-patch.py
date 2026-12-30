@@ -17,6 +17,7 @@ import com.google.android.libraries.identity.googleid.GetGoogleIdOption;
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential;
 import java.util.concurrent.Executors;
 """
+s = re.sub(r"@JavascriptInterface public void googleSignIn\(\) \{ runOnUiThread.*?@JavascriptInterface public void gmailSignIn", "@JavascriptInterface public void gmailSignIn", s, count=1, flags=re.S)
 s, n = re.subn(r"^(package [^;]+;)", r"\1" + imports, s, count=1, flags=re.M)
 assert n, "package anchor missing"
 

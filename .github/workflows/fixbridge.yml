@@ -7,22 +7,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Patch bridge back unpack
+      - name: Patch back photo
         run: |
           python3 - <<'PY'
-          import re
-          p='.github/workflows/build-apk-native.yml'; s=open(p).read()
-          s,n=re.subn(r'\s*@JavascriptInterface public void gmailSignIn\(\)\{[^\n]*', '', s); print('gmail dup removed',n)
-          NEW=r'''@JavascriptInterface public void googleSignIn(){ runOnUiThread(()->web.evaluateJavascript("(window.__GOOGLE_CLIENT_ID__||window.GOOGLE_CLIENT_ID||(document.querySelector('meta[name=google-client-id]')||{}).content||'')",v->{ String cid=v==null?"":v.replace("\"",""); launchGoogle(cid); })); }
-            @JavascriptInterface public void googleSignIn(String cid){ launchGoogle(cid); }
-            @JavascriptInterface public void gmailSignIn(){ googleSignIn(); }
-            @JavascriptInterface public void gmailSignIn(String cid){ launchGoogle(cid); }
-            void launchGoogle(String cid){ runOnUiThread(()->{ try{ com.google.android.gms.auth.api.signin.GoogleSignInOptions.Builder b=new com.google.android.gms.auth.api.signin.GoogleSignInOptions.Builder(com.google.android.gms.auth.api.signin.GoogleSignInOptions.DEFAULT_SIGN_IN).requestEmail().requestProfile(); if(cid!=null&&cid.trim().length()>10) b.requestIdToken(cid.trim()); startActivityForResult(com.google.android.gms.auth.api.signin.GoogleSignIn.getClient(MainActivity.this,b.build()).getSignInIntent(),2002);}catch(Exception e){} }); }'''
-          s,n=re.subn(r'@JavascriptInterface public void googleSignIn\(\)\{[^\n]*', lambda m: NEW, s); assert n==1, ('googleSignIn',n)
-          old='+",id:"+q(a.getId())+"}"'; assert old in s, 'id payload'
-          s=s.replace(old,'+",id:"+q(a.getId())+",idToken:"+q(a.getIdToken())+",credential:"+q(a.getIdToken())+"}"')
-          s=re.sub(r'versionCode \d+','versionCode 11',s); s=re.sub(r"versionName '[^']*'","versionName '2.1'",s)
-          open(p,'w').write(s); print('native patched')
           p='android-fcm-patch.py'; s=open(p).read()
           old='onBackPressed(){ if(web!=null && web.canGoBack()) web.goBack(); else if(System.currentTimeMillis()-lastBack<2000) super.onBackPressed(); else { lastBack=System.currentTimeMillis(); Toast.makeText(this,"Press back again to exit",Toast.LENGTH_SHORT).show(); } }'
           assert old in s, 'back old'
@@ -31,20 +18,11 @@ jobs:
           assert 'result+' in s; s=s.replace('result+','',1)
           s+=chr(10)+"rep(main,'if (requestCode == 2001','if (requestCode == 1001 && fileCallback!=null){ android.net.Uri[] r=null; if(resultCode==RESULT_OK){ if(data!=null && data.getData()!=null) r=new android.net.Uri[]{data.getData()}; else if(cameraUri!=null) r=new android.net.Uri[]{cameraUri}; } fileCallback.onReceiveValue(r); fileCallback=null; } else if (requestCode == 2001')"+chr(10)
           open(p,'w').write(s); print('back+photo patched')
-          p='.github/workflows/unpack-latest4.yml'; s=open(p).read()
-          if 'render-pkg' not in s:
-              old='SRC=/tmp/pkg\n'; assert old in s, 'src'
-              add='SRC=/tmp/pkg\n          if [ -d /tmp/pkg/render-pkg ]; then SRC=/tmp/pkg/render-pkg; fi\n          if [ -d "$SRC/render-pkg" ]; then SRC="$SRC/render-pkg"; fi\n          echo "SRC=$SRC"; find "$SRC" -maxdepth 2 | head -100\n'
-              s=s.replace(old,add,1)
-          if 'node --check' not in s:
-              s=s.replace('git add -A', 'for f in server.mjs render-deploy/server.mjs; do if [ -f "$f" ]; then node --check "$f" && echo "OK $f"; fi; done\n          grep -RIl "UnoNative" public render-deploy/public 2>/dev/null || echo "WARN no UnoNative in web code"\n          grep -RIl "__unoBack" public render-deploy/public 2>/dev/null || echo "WARN no __unoBack in web code"\n          grep -RIl "idToken" public render-deploy/public server.mjs render-deploy/server.mjs 2>/dev/null || echo "WARN no idToken handling"\n          git add -A',1)
-          open(p,'w').write(s); print('unpack patched')
           PY
-      - name: Commit and remove self
+      - name: Commit
         run: |
-          rm .github/workflows/fixbridge.yml
           git config user.name github-actions
           git config user.email actions@github.com
-          git add -A
-          git commit -m "Fix Gmail ID token bridge, back handler, render-pkg unpack" || echo nothing
+          git add android-fcm-patch.py
+          git commit -m "Fix back handler and photo result" || echo nothing
           git push

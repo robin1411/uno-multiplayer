@@ -73,7 +73,7 @@ jobs:
            private WebView web;
            PermissionRequest micReq;
            public class Bridge {
-            @JavascriptInterface public void googleSignIn(String cid){ runOnUiThread(()->{ GoogleSignInOptions o=new GoogleSignInOptions.Builder(GoogleSignInOptions.DEFAULT_SIGN_IN).requestEmail().requestProfile().build(); startActivityForResult(GoogleSignIn.getClient(MainActivity.this,o).getSignInIntent(),2002); }); }
+            @JavascriptInterface public void googleSignIn(String cid){ runOnUiThread(()->{ GoogleSignInOptions.Builder b=new GoogleSignInOptions.Builder(GoogleSignInOptions.DEFAULT_SIGN_IN).requestEmail().requestProfile(); if(cid!=null&&cid.trim().length()>10) b.requestIdToken(cid.trim()); GoogleSignInOptions o=b.build(); startActivityForResult(GoogleSignIn.getClient(MainActivity.this,o).getSignInIntent(),2002); }); }
             @JavascriptInterface public void googleSignIn() { runOnUiThread(() -> web.evaluateJavascript("(window.__GOOGLE_CLIENT_ID__||window.GOOGLE_CLIENT_ID||(document.querySelector('meta[name=google-client-id]')||{}).content||'')", v -> googleSignIn(v == null ? "" : v.replace("\"", "")))); } @JavascriptInterface public void gmailSignIn(String cid) { googleSignIn(cid); } @JavascriptInterface public void gmailSignIn(){ googleSignIn(); }
             @JavascriptInterface public void pickPhoto(){ runOnUiThread(()->{ Intent i=new Intent(Intent.ACTION_GET_CONTENT); i.setType("image/*"); i.addCategory(Intent.CATEGORY_OPENABLE); startActivityForResult(Intent.createChooser(i,"Choose photo"),2003); }); }
             @JavascriptInterface public boolean isNative(){ return true; }

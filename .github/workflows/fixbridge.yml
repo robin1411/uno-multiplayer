@@ -12,12 +12,15 @@ jobs:
           python3 - <<'PY'
           import re
           p='.github/workflows/build-apk-native.yml'; s=open(p).read()
-          NEW=r'''@JavascriptInterface public void signIn(){ runOnUiThread(()->web.evaluateJavascript("(window.__GOOGLE_CLIENT_ID__||window.GOOGLE_CLIENT_ID||(document.querySelector('meta[name=google-client-id]')||{}).content||'')",v->{ String cid=v==null?"":v.replace("\"",""); launchGoogle(cid); })); }
-            @JavascriptInterface public void signIn(String cid){ launchGoogle(cid); }
-            void launchGoogle(String cid){ runOnUiThread(()->{ try{ GoogleSignInOptions.Builder b=new GoogleSignInOptions.Builder(GoogleSignInOptions.DEFAULT_SIGN_IN).requestEmail().requestProfile(); if(cid!=null&&cid.trim().length()>10) b.requestIdToken(cid.trim()); startActivityForResult(GoogleSignIn.getClient(this,b.build()).getSignInIntent(),9001);}catch(Exception e){cb("google",false,e.getMessage());}}); }'''
-          s,n=re.subn(r'@JavascriptInterface public void signIn\(\)\{[^\n]*', lambda m: NEW, s); assert n==1, ('signIn',n)
-          old='o.put("id",a.getId());'; assert old in s, 'id put'
-          s=s.replace(old, old+' o.put("idToken",a.getIdToken()==null?"":a.getIdToken()); o.put("credential",a.getIdToken()==null?"":a.getIdToken());')
+          s,n=re.subn(r'\s*@JavascriptInterface public void gmailSignIn\(\)\{[^\n]*', '', s); print('gmail dup removed',n)
+          NEW=r'''@JavascriptInterface public void googleSignIn(){ runOnUiThread(()->web.evaluateJavascript("(window.__GOOGLE_CLIENT_ID__||window.GOOGLE_CLIENT_ID||(document.querySelector('meta[name=google-client-id]')||{}).content||'')",v->{ String cid=v==null?"":v.replace("\"",""); launchGoogle(cid); })); }
+            @JavascriptInterface public void googleSignIn(String cid){ launchGoogle(cid); }
+            @JavascriptInterface public void gmailSignIn(){ googleSignIn(); }
+            @JavascriptInterface public void gmailSignIn(String cid){ launchGoogle(cid); }
+            void launchGoogle(String cid){ runOnUiThread(()->{ try{ com.google.android.gms.auth.api.signin.GoogleSignInOptions.Builder b=new com.google.android.gms.auth.api.signin.GoogleSignInOptions.Builder(com.google.android.gms.auth.api.signin.GoogleSignInOptions.DEFAULT_SIGN_IN).requestEmail().requestProfile(); if(cid!=null&&cid.trim().length()>10) b.requestIdToken(cid.trim()); startActivityForResult(com.google.android.gms.auth.api.signin.GoogleSignIn.getClient(this,b.build()).getSignInIntent(),2002);}catch(Exception e){} }); }'''
+          s,n=re.subn(r'@JavascriptInterface public void googleSignIn\(\)\{[^\n]*', lambda m: NEW, s); assert n==1, ('googleSignIn',n)
+          old="id:'\"+esc(acct.getId())+\"'"; assert old in s, 'id payload'
+          s=s.replace(old, old+",idToken:'\"+esc(acct.getIdToken())+\"',credential:'\"+esc(acct.getIdToken())+\"'")
           s=re.sub(r'versionCode \d+','versionCode 11',s); s=re.sub(r'versionName "[^"]*"','versionName "1.1"',s)
           open(p,'w').write(s); print('native patched')
           p='android-fcm-patch.py'; s=open(p).read()

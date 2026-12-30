@@ -16,6 +16,10 @@ jobs:
           SRC=/tmp/pkg
           count=$(find /tmp/pkg -mindepth 1 -maxdepth 1 | wc -l)
           if [ "$count" = "1" ] && [ -d "$(find /tmp/pkg -mindepth 1 -maxdepth 1)" ]; then SRC=$(find /tmp/pkg -mindepth 1 -maxdepth 1); fi
+          if [ -d /tmp/pkg/render-pkg ]; then SRC=/tmp/pkg/render-pkg; fi
+          if [ -d "$SRC/render-pkg" ]; then SRC="$SRC/render-pkg"; fi
+          echo "SRC=$SRC"
+          find "$SRC" -maxdepth 3 | head -200
           rm -rf "$SRC/.git" "$SRC/.github"
           ls -la "$SRC"
           cp -a .github /tmp/keep-github
@@ -25,9 +29,16 @@ jobs:
           cp -a "$SRC"/. .
           rm -rf .github
           cp -a /tmp/keep-github .github
+          true
           if [ -d /tmp/keep-icons ]; then mkdir -p public render-deploy/public; rm -rf public/icons render-deploy/public/icons; cp -a /tmp/keep-icons public/icons; cp -a /tmp/keep-icons render-deploy/public/icons; fi
           if [ -f /tmp/keep-fcm.py ]; then cp -a /tmp/keep-fcm.py android-fcm-patch.py; fi
           rm -f uno-render-deploy.zip
+          for f in server.mjs render-deploy/server.mjs; do if [ -f "$f" ]; then node --check "$f" && echo "OK $f"; fi; done
+          grep -RIl "googleSignIn" public render-deploy/public 2>/dev/null || echo "WARN no googleSignIn in web code"
+          grep -RIl "__unoBack" public render-deploy/public 2>/dev/null || echo "WARN no __unoBack in web code"
+          grep -RIl "idToken" public render-deploy/public server.mjs render-deploy/server.mjs 2>/dev/null || echo "WARN no idToken handling"
+          grep -RIl "pickPhoto" public render-deploy/public 2>/dev/null || echo "WARN no pickPhoto in web code"
+          ls -la; ls -la render-deploy 2>/dev/null || true
           git config user.name github-actions
           git config user.email github-actions@github.com
           git add -A

@@ -12,7 +12,7 @@ jobs:
         run: |
           set -e
           mkdir -p /tmp/pkg
-          unzip -q uno-deploy-2027-01-01-v231.zip -d /tmp/pkg
+          unzip -q uno-deploy-2027-01-01-v232.zip -d /tmp/pkg
           SRC=/tmp/pkg
           count=$(find /tmp/pkg -mindepth 1 -maxdepth 1 | wc -l)
           if [ "$count" = "1" ] && [ -d "$(find /tmp/pkg -mindepth 1 -maxdepth 1)" ]; then SRC=$(find /tmp/pkg -mindepth 1 -maxdepth 1); fi
@@ -32,13 +32,10 @@ jobs:
           true
           if [ -d /tmp/keep-icons ]; then mkdir -p public render-deploy/public; rm -rf public/icons render-deploy/public/icons; cp -a /tmp/keep-icons public/icons; cp -a /tmp/keep-icons render-deploy/public/icons; fi
           if [ -f /tmp/keep-fcm.py ]; then cp -a /tmp/keep-fcm.py android-fcm-patch.py; fi; if [ -f /tmp/keep-native.py ]; then cp -a /tmp/keep-native.py android-native-patch.py; fi; if [ -f /tmp/keep-sync.mjs ]; then cp -a /tmp/keep-sync.mjs sync-to-render.mjs; fi
-          rm -f uno-deploy-2027-01-01-v231.zip
+          rm -f uno-deploy-2027-01-01-v232.zip
           for f in server.mjs render-deploy/server.mjs; do if [ -f "$f" ]; then node --check "$f" && echo "OK $f"; fi; done
-      - name: Commit
-        run: |
-          git config user.name github-actions
-          git config user.email actions@github.com
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add -A
-          git status --short
-          git commit -m "Deploy UNO v2.31 guest fix" || echo nochange
+          git commit -m "Deploy UNO v2.32 profile fix" || echo "Nothing to commit"
           git push

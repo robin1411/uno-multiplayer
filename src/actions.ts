@@ -237,33 +237,12 @@ function identityKey(ctx: Ctx, clientKey: string): string {
   return `guest:${clientKey}`;
 }
 
-// Mandatory account on the standalone site/app: guest identities may
-// only play once a username or Gmail account is linked. Muse
-// identities (Space preview, owner/peer) are exempt — that is the
-// server-verifiable Space context.
+// Account is OPTIONAL (user decision 2027-01-01): guest play
+// without any account must work; account never blocks the game.
 async function requireAccount(ctx: Ctx, clientKey: string): Promise<void> {
-  // Muse identities (Space owner/peer) are exempt below via the
-  // non-guest identity; guest identities need a linked account.
-  const me = identityKey(ctx, clientKey);
-  if (!me.startsWith("guest:")) return;
-  const db = ctx.db<typeof schema>();
-  const user = (
-    await db
-      .select({ k: schema.userAccounts.identityKey })
-      .from(schema.userAccounts)
-      .where(eq(schema.userAccounts.identityKey, me))
-      .limit(1)
-  )[0];
-  if (user) return;
-  const google = (
-    await db
-      .select({ k: schema.googleAccounts.identityKey })
-      .from(schema.googleAccounts)
-      .where(eq(schema.googleAccounts.identityKey, me))
-      .limit(1)
-  )[0];
-  if (google) return;
-  throw new Error("খেলতে আগে account খোলো বা sign in করো");
+  // Account is optional: guests play without signing in. The
+  // username/Gmail account only saves score/friends across devices.
+  return;
 }
 
 

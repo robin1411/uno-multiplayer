@@ -8751,17 +8751,8 @@ function identityKey(ctx, clientKey) {
   return `guest:${clientKey}`;
 }
 async function requireAccount(ctx, clientKey) {
-  const me = identityKey(ctx, clientKey);
-  if (!me.startsWith("guest:"))
-    return;
-  const db = ctx.db();
-  const user = (await db.select({ k: userAccounts.identityKey }).from(userAccounts).where(eq(userAccounts.identityKey, me)).limit(1))[0];
-  if (user)
-    return;
-  const google = (await db.select({ k: googleAccounts.identityKey }).from(googleAccounts).where(eq(googleAccounts.identityKey, me)).limit(1))[0];
-  if (google)
-    return;
-  throw new Error("খেলতে আগে account খোলো বা sign in করো");
+  // Account is optional: guests play without signing in.
+  return;
 }
 var STORE_ITEMS = [
   { id: "card-skin-gold", name: "Premium card skin — সোনালি", price: 800, slot: "cardSkin", kind: "own" },
@@ -14437,6 +14428,43 @@ sqlite.exec(`
     picture TEXT,
     created_at INTEGER NOT NULL,
     updated_at INTEGER NOT NULL
+  );
+  -- Username accounts, shop wallet and XP transfers: the engine uses
+  -- these but they were missing here, so getAccountConfig (and the
+  -- account dialog / shop) failed with "no such table" on the live
+  -- server and the game could not be entered.
+  CREATE TABLE IF NOT EXISTS user_accounts (
+    username_key TEXT PRIMARY KEY,
+    username TEXT NOT NULL,
+    identity_key TEXT NOT NULL UNIQUE,
+    password_hash TEXT NOT NULL,
+    failed_attempts INTEGER NOT NULL DEFAULT 0,
+    locked_until INTEGER,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS player_wallet (
+    identity_key TEXT PRIMARY KEY,
+    xp_balance INTEGER NOT NULL DEFAULT 0,
+    owned TEXT NOT NULL DEFAULT '[]',
+    equipped TEXT NOT NULL DEFAULT '{}',
+    tickets INTEGER NOT NULL DEFAULT 0,
+    last_games INTEGER NOT NULL DEFAULT 0,
+    last_wins INTEGER NOT NULL DEFAULT 0,
+    daily_claim_day TEXT,
+    daily_streak INTEGER NOT NULL DEFAULT 0,
+    redeemed TEXT NOT NULL DEFAULT '[]',
+    coins INTEGER NOT NULL DEFAULT 500,
+    season_xp INTEGER NOT NULL DEFAULT 0,
+    double_until INTEGER,
+    updated_at INTEGER NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS xp_transfers (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    from_key TEXT NOT NULL,
+    to_key TEXT NOT NULL,
+    amount INTEGER NOT NULL,
+    created_at INTEGER NOT NULL
   );
   -- Poll-path indexes: without them every room/friends/voice poll
   -- scanned whole tables as rows accumulated.

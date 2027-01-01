@@ -210,6 +210,16 @@ sqlite.exec(`
     amount INTEGER NOT NULL,
     created_at INTEGER NOT NULL
   );
+  CREATE TABLE IF NOT EXISTS tournament_trophies (
+    identity_key TEXT NOT NULL,
+    tournament_code TEXT NOT NULL,
+    title TEXT NOT NULL,
+    points INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY (tournament_code, identity_key)
+  );
+  CREATE INDEX IF NOT EXISTS tournament_trophies_identity_idx
+    ON tournament_trophies (identity_key, created_at);
   -- Poll-path indexes: without them every room/friends/voice poll
   -- scanned whole tables as rows accumulated.
   CREATE INDEX IF NOT EXISTS messages_room_idx ON messages (room_id, id);
@@ -230,6 +240,12 @@ for (const ddl of [
   "ALTER TABLE player_stats ADD COLUMN abandoned INTEGER NOT NULL DEFAULT 0",
   "ALTER TABLE player_profiles ADD COLUMN net_slow INTEGER NOT NULL DEFAULT 0",
   "ALTER TABLE player_profiles ADD COLUMN net_at INTEGER",
+  "ALTER TABLE player_wallet ADD COLUMN redeemed TEXT NOT NULL DEFAULT '[]'",
+  "ALTER TABLE player_wallet ADD COLUMN coins INTEGER NOT NULL DEFAULT 500",
+  "ALTER TABLE player_wallet ADD COLUMN season_xp INTEGER NOT NULL DEFAULT 0",
+  "ALTER TABLE player_wallet ADD COLUMN double_until INTEGER",
+  "ALTER TABLE player_wallet ADD COLUMN daily_claim_day TEXT",
+  "ALTER TABLE player_wallet ADD COLUMN daily_streak INTEGER NOT NULL DEFAULT 0",
 ]) {
   try {
     sqlite.exec(ddl);

@@ -13,10 +13,22 @@
     <link rel="manifest" href="./manifest.webmanifest" />
     <link rel="apple-touch-icon" href="./icons/icon-192.png" />
     
-  <link rel="stylesheet" crossorigin href="./assets/index-q21mvztk.css"><script type="module" crossorigin src="./assets/index-nsv06q6s.js"></script></head>
+  <link rel="stylesheet" crossorigin href="./assets/index-fh0vtvb4.css"><script type="module" crossorigin src="./assets/index-q0ag2sha.js"></script></head>
   <body>
+    <!-- Game's own loading screen: shown instantly, removed by main.tsx
+         once the game mounts. On the Render site this is what players
+         see while the bundle loads instead of a blank page. -->
+    <div id="uno-splash" style="position:fixed;inset:0;z-index:999;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:18px;background:linear-gradient(180deg,#123f2a,#071a12);color:#fff;font-family:system-ui,sans-serif;text-align:center;padding:24px">
+      <div style="display:flex;gap:10px">
+        <div style="width:64px;height:96px;border-radius:12px;background:#d32f2f;border:3px solid #fff;display:flex;align-items:center;justify-content:center;font-size:30px;font-weight:900;transform:rotate(-10deg)">7</div>
+        <div style="width:64px;height:96px;border-radius:12px;background:#1565c0;border:3px solid #fff;display:flex;align-items:center;justify-content:center;font-size:19px;font-weight:900">UNO</div>
+        <div style="width:64px;height:96px;border-radius:12px;background:#2e7d32;border:3px solid #fff;display:flex;align-items:center;justify-content:center;font-size:30px;font-weight:900;transform:rotate(10deg)">+4</div>
+      </div>
+      <div style="font-size:28px;font-weight:900;color:#ffd54f">UNO Multiplayer</div>
+      <div style="font-size:16px">গেম লোড হচ্ছে, একটু অপেক্ষা করো…</div>
+    </div>
     <div
       data-generated-space-root=""
     ></div>
-  <script>setInterval(()=>document.querySelectorAll('[role=dialog]').forEach(d=>{if((d.textContent.includes('Settings')||d.textContent.includes('\u09b8\u09c7\u099f\u09bf\u0982\u09b8'))&&!d.querySelector('#uno-settings-footer')){let f=document.createElement('div');f.id='uno-settings-footer';f.style.cssText='text-align:center;opacity:.65;font-size:12px;padding:14px 8px 4px';f.textContent='UNO v2.2 \u2022 Mosaraf Hossen Rabin';d.appendChild(f)}}),800)</script></body>
+  <script>try{var ft=localStorage.getItem('unoFcmToken');if(ft)window.__unoFcmToken=ft;}catch(e){}window.__unoBack=function(){try{if(location.hash&&location.hash.length>1){history.back();return true;}}catch(e){}return false;};document.addEventListener('DOMContentLoaded',function(){var d=document.createElement('div');d.textContent='UNO v2.3 \u2022 Mosaraf Hossen Rabin';d.style.cssText='position:fixed;bottom:2px;left:0;right:0;text-align:center;font-size:10px;opacity:.45;pointer-events:none;z-index:50;color:#fff';document.body.appendChild(d);});</script></body>
 </html>

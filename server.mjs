@@ -6,7 +6,7 @@ import { dirname, extname, join, normalize } from "node:path";
 import { fileURLToPath } from "node:url";
 import { DatabaseSync } from "node:sqlite";
 
-// ../node_modules/drizzle-orm/entity.js
+// ../../ts-spaces/uno-multiplayer/node_modules/drizzle-orm/entity.js
 var entityKind = Symbol.for("drizzle:entityKind");
 var hasOwnEntityKind = Symbol.for("drizzle:hasOwnEntityKind");
 function is(value, type) {
@@ -31,7 +31,7 @@ function is(value, type) {
   return false;
 }
 
-// ../node_modules/drizzle-orm/logger.js
+// ../../ts-spaces/uno-multiplayer/node_modules/drizzle-orm/logger.js
 class ConsoleLogWriter {
   static [entityKind] = "ConsoleLogWriter";
   write(message) {
@@ -63,10 +63,10 @@ class NoopLogger {
   logQuery() {}
 }
 
-// ../node_modules/drizzle-orm/table.utils.js
+// ../../ts-spaces/uno-multiplayer/node_modules/drizzle-orm/table.utils.js
 var TableName = Symbol.for("drizzle:Name");
 
-// ../node_modules/drizzle-orm/table.js
+// ../../ts-spaces/uno-multiplayer/node_modules/drizzle-orm/table.js
 var Schema = Symbol.for("drizzle:Schema");
 var Columns = Symbol.for("drizzle:Columns");
 var ExtraConfigColumns = Symbol.for("drizzle:ExtraConfigColumns");
@@ -110,7 +110,7 @@ function getTableUniqueName(table) {
   return `${table[Schema] ?? "public"}.${table[TableName]}`;
 }
 
-// ../node_modules/drizzle-orm/column.js
+// ../../ts-spaces/uno-multiplayer/node_modules/drizzle-orm/column.js
 class Column {
   constructor(table, config) {
     this.table = table;
@@ -160,7 +160,7 @@ class Column {
   }
 }
 
-// ../node_modules/drizzle-orm/column-builder.js
+// ../../ts-spaces/uno-multiplayer/node_modules/drizzle-orm/column-builder.js
 class ColumnBuilder {
   static [entityKind] = "ColumnBuilder";
   config;
@@ -216,18 +216,18 @@ class ColumnBuilder {
   }
 }
 
-// ../node_modules/drizzle-orm/tracing-utils.js
+// ../../ts-spaces/uno-multiplayer/node_modules/drizzle-orm/tracing-utils.js
 function iife(fn, ...args) {
   return fn(...args);
 }
 
-// ../node_modules/drizzle-orm/pg-core/columns/enum.js
+// ../../ts-spaces/uno-multiplayer/node_modules/drizzle-orm/pg-core/columns/enum.js
 var isPgEnumSym = Symbol.for("drizzle:isPgEnum");
 function isPgEnum(obj) {
   return !!obj && typeof obj === "function" && isPgEnumSym in obj && obj[isPgEnumSym] === true;
 }
 
-// ../node_modules/drizzle-orm/subquery.js
+// ../../ts-spaces/uno-multiplayer/node_modules/drizzle-orm/subquery.js
 class Subquery {
   static [entityKind] = "Subquery";
   constructor(sql, fields, alias, isWith = false, usedTables = []) {
@@ -246,10 +246,10 @@ class WithSubquery extends Subquery {
   static [entityKind] = "WithSubquery";
 }
 
-// ../node_modules/drizzle-orm/version.js
+// ../../ts-spaces/uno-multiplayer/node_modules/drizzle-orm/version.js
 var version = "0.45.2";
 
-// ../node_modules/drizzle-orm/tracing.js
+// ../../ts-spaces/uno-multiplayer/node_modules/drizzle-orm/tracing.js
 var otel;
 var rawTracer;
 var tracer = {
@@ -276,10 +276,10 @@ var tracer = {
   }
 };
 
-// ../node_modules/drizzle-orm/view-common.js
+// ../../ts-spaces/uno-multiplayer/node_modules/drizzle-orm/view-common.js
 var ViewBaseConfig = Symbol.for("drizzle:ViewBaseConfig");
 
-// ../node_modules/drizzle-orm/sql/sql.js
+// ../../ts-spaces/uno-multiplayer/node_modules/drizzle-orm/sql/sql.js
 function isSQLWrapper(value) {
   return value !== null && value !== undefined && typeof value.getSQL === "function";
 }
@@ -659,7 +659,7 @@ Subquery.prototype.getSQL = function() {
   return new SQL([this]);
 };
 
-// ../node_modules/drizzle-orm/utils.js
+// ../../ts-spaces/uno-multiplayer/node_modules/drizzle-orm/utils.js
 function mapResultRow(columns, row, joinsNotNullableMap) {
   const nullifyMap = {};
   const result = columns.reduce((result2, { path, field }, columnIndex) => {
@@ -769,7 +769,7 @@ function getColumnNameAndConfig(a, b) {
 }
 var textDecoder = typeof TextDecoder === "undefined" ? null : new TextDecoder;
 
-// ../node_modules/drizzle-orm/pg-core/table.js
+// ../../ts-spaces/uno-multiplayer/node_modules/drizzle-orm/pg-core/table.js
 var InlineForeignKeys = Symbol.for("drizzle:PgInlineForeignKeys");
 var EnableRLS = Symbol.for("drizzle:EnableRLS");
 
@@ -785,7 +785,7 @@ class PgTable extends Table {
   [Table.Symbol.ExtraConfigColumns] = {};
 }
 
-// ../node_modules/drizzle-orm/pg-core/primary-keys.js
+// ../../ts-spaces/uno-multiplayer/node_modules/drizzle-orm/pg-core/primary-keys.js
 class PrimaryKeyBuilder {
   static [entityKind] = "PgPrimaryKeyBuilder";
   columns;
@@ -813,7 +813,7 @@ class PrimaryKey {
   }
 }
 
-// ../node_modules/drizzle-orm/sql/expressions/conditions.js
+// ../../ts-spaces/uno-multiplayer/node_modules/drizzle-orm/sql/expressions/conditions.js
 function bindIfParam(value, column) {
   if (isDriverValueEncoder(column) && !isSQLWrapper(value) && !is(value, Param) && !is(value, Placeholder) && !is(value, Column) && !is(value, Table) && !is(value, View)) {
     return new Param(value, column);
@@ -918,7 +918,7 @@ function notIlike(column, value) {
   return sql`${column} not ilike ${value}`;
 }
 
-// ../node_modules/drizzle-orm/sql/expressions/select.js
+// ../../ts-spaces/uno-multiplayer/node_modules/drizzle-orm/sql/expressions/select.js
 function asc(column) {
   return sql`${column} asc`;
 }
@@ -926,7 +926,7 @@ function desc(column) {
   return sql`${column} desc`;
 }
 
-// ../node_modules/drizzle-orm/relations.js
+// ../../ts-spaces/uno-multiplayer/node_modules/drizzle-orm/relations.js
 class Relation {
   constructor(sourceTable, referencedTable, relationName) {
     this.sourceTable = sourceTable;
@@ -1146,7 +1146,7 @@ function mapRelationalRow(tablesConfig, tableConfig, row, buildQueryResultSelect
   return result;
 }
 
-// ../node_modules/drizzle-orm/alias.js
+// ../../ts-spaces/uno-multiplayer/node_modules/drizzle-orm/alias.js
 class ColumnAliasProxyHandler {
   constructor(table) {
     this.table = table;
@@ -1225,7 +1225,7 @@ function mapColumnsInSQLToAlias(query, alias) {
   }));
 }
 
-// ../node_modules/drizzle-orm/selection-proxy.js
+// ../../ts-spaces/uno-multiplayer/node_modules/drizzle-orm/selection-proxy.js
 class SelectionProxyHandler {
   static [entityKind] = "SelectionProxyHandler";
   config;
@@ -1277,7 +1277,7 @@ class SelectionProxyHandler {
   }
 }
 
-// ../node_modules/drizzle-orm/query-promise.js
+// ../../ts-spaces/uno-multiplayer/node_modules/drizzle-orm/query-promise.js
 class QueryPromise {
   static [entityKind] = "QueryPromise";
   [Symbol.toStringTag] = "QueryPromise";
@@ -1298,7 +1298,7 @@ class QueryPromise {
   }
 }
 
-// ../node_modules/drizzle-orm/sqlite-core/foreign-keys.js
+// ../../ts-spaces/uno-multiplayer/node_modules/drizzle-orm/sqlite-core/foreign-keys.js
 class ForeignKeyBuilder {
   static [entityKind] = "SQLiteForeignKeyBuilder";
   reference;
@@ -1352,12 +1352,12 @@ class ForeignKey {
   }
 }
 
-// ../node_modules/drizzle-orm/sqlite-core/unique-constraint.js
+// ../../ts-spaces/uno-multiplayer/node_modules/drizzle-orm/sqlite-core/unique-constraint.js
 function uniqueKeyName(table, columns) {
   return `${table[TableName]}_${columns.join("_")}_unique`;
 }
 
-// ../node_modules/drizzle-orm/sqlite-core/columns/common.js
+// ../../ts-spaces/uno-multiplayer/node_modules/drizzle-orm/sqlite-core/columns/common.js
 class SQLiteColumnBuilder extends ColumnBuilder {
   static [entityKind] = "SQLiteColumnBuilder";
   foreignKeyConfigs = [];
@@ -1408,7 +1408,7 @@ class SQLiteColumn extends Column {
   static [entityKind] = "SQLiteColumn";
 }
 
-// ../node_modules/drizzle-orm/sqlite-core/columns/blob.js
+// ../../ts-spaces/uno-multiplayer/node_modules/drizzle-orm/sqlite-core/columns/blob.js
 class SQLiteBigIntBuilder extends SQLiteColumnBuilder {
   static [entityKind] = "SQLiteBigIntBuilder";
   constructor(name) {
@@ -1496,7 +1496,7 @@ function blob(a, b) {
   return new SQLiteBlobBufferBuilder(name);
 }
 
-// ../node_modules/drizzle-orm/sqlite-core/columns/custom.js
+// ../../ts-spaces/uno-multiplayer/node_modules/drizzle-orm/sqlite-core/columns/custom.js
 class SQLiteCustomColumnBuilder extends SQLiteColumnBuilder {
   static [entityKind] = "SQLiteCustomColumnBuilder";
   constructor(name, fieldConfig, customTypeParams) {
@@ -1537,7 +1537,7 @@ function customType(customTypeParams) {
   };
 }
 
-// ../node_modules/drizzle-orm/sqlite-core/columns/integer.js
+// ../../ts-spaces/uno-multiplayer/node_modules/drizzle-orm/sqlite-core/columns/integer.js
 class SQLiteBaseIntegerBuilder extends SQLiteColumnBuilder {
   static [entityKind] = "SQLiteBaseIntegerBuilder";
   constructor(name, dataType, columnType) {
@@ -1639,7 +1639,7 @@ function integer(a, b) {
   return new SQLiteIntegerBuilder(name);
 }
 
-// ../node_modules/drizzle-orm/sqlite-core/columns/numeric.js
+// ../../ts-spaces/uno-multiplayer/node_modules/drizzle-orm/sqlite-core/columns/numeric.js
 class SQLiteNumericBuilder extends SQLiteColumnBuilder {
   static [entityKind] = "SQLiteNumericBuilder";
   constructor(name) {
@@ -1709,7 +1709,7 @@ function numeric(a, b) {
   return mode === "number" ? new SQLiteNumericNumberBuilder(name) : mode === "bigint" ? new SQLiteNumericBigIntBuilder(name) : new SQLiteNumericBuilder(name);
 }
 
-// ../node_modules/drizzle-orm/sqlite-core/columns/real.js
+// ../../ts-spaces/uno-multiplayer/node_modules/drizzle-orm/sqlite-core/columns/real.js
 class SQLiteRealBuilder extends SQLiteColumnBuilder {
   static [entityKind] = "SQLiteRealBuilder";
   constructor(name) {
@@ -1730,7 +1730,7 @@ function real(name) {
   return new SQLiteRealBuilder(name ?? "");
 }
 
-// ../node_modules/drizzle-orm/sqlite-core/columns/text.js
+// ../../ts-spaces/uno-multiplayer/node_modules/drizzle-orm/sqlite-core/columns/text.js
 class SQLiteTextBuilder extends SQLiteColumnBuilder {
   static [entityKind] = "SQLiteTextBuilder";
   constructor(name, config) {
@@ -1785,7 +1785,7 @@ function text(a, b = {}) {
   return new SQLiteTextBuilder(name, config);
 }
 
-// ../node_modules/drizzle-orm/sqlite-core/columns/all.js
+// ../../ts-spaces/uno-multiplayer/node_modules/drizzle-orm/sqlite-core/columns/all.js
 function getSQLiteColumnBuilders() {
   return {
     blob,
@@ -1797,7 +1797,7 @@ function getSQLiteColumnBuilders() {
   };
 }
 
-// ../node_modules/drizzle-orm/sqlite-core/table.js
+// ../../ts-spaces/uno-multiplayer/node_modules/drizzle-orm/sqlite-core/table.js
 var InlineForeignKeys2 = Symbol.for("drizzle:SQLiteInlineForeignKeys");
 
 class SQLiteTable extends Table {
@@ -1831,7 +1831,7 @@ var sqliteTable = (name, columns, extraConfig) => {
   return sqliteTableBase(name, columns, extraConfig);
 };
 
-// ../node_modules/drizzle-orm/sqlite-core/primary-keys.js
+// ../../ts-spaces/uno-multiplayer/node_modules/drizzle-orm/sqlite-core/primary-keys.js
 function primaryKey(...config) {
   if (config[0].columns) {
     return new PrimaryKeyBuilder2(config[0].columns, config[0].name);
@@ -1866,7 +1866,7 @@ class PrimaryKey2 {
   }
 }
 
-// ../node_modules/drizzle-orm/sqlite-core/utils.js
+// ../../ts-spaces/uno-multiplayer/node_modules/drizzle-orm/sqlite-core/utils.js
 function extractUsedTable(table) {
   if (is(table, SQLiteTable)) {
     return [`${table[Table.Symbol.BaseName]}`];
@@ -1880,7 +1880,7 @@ function extractUsedTable(table) {
   return [];
 }
 
-// ../node_modules/drizzle-orm/sqlite-core/query-builders/delete.js
+// ../../ts-spaces/uno-multiplayer/node_modules/drizzle-orm/sqlite-core/query-builders/delete.js
 class SQLiteDeleteBase extends QueryPromise {
   constructor(table, session, dialect, withList) {
     super();
@@ -1950,7 +1950,7 @@ class SQLiteDeleteBase extends QueryPromise {
   }
 }
 
-// ../node_modules/drizzle-orm/casing.js
+// ../../ts-spaces/uno-multiplayer/node_modules/drizzle-orm/casing.js
 function toSnakeCase(input) {
   const words = input.replace(/['\u2019]/g, "").match(/[\da-z]+|[A-Z]+(?![a-z])|[A-Z][\da-z]+/g) ?? [];
   return words.map((word) => word.toLowerCase()).join("_");
@@ -2003,7 +2003,7 @@ class CasingCache {
   }
 }
 
-// ../node_modules/drizzle-orm/errors.js
+// ../../ts-spaces/uno-multiplayer/node_modules/drizzle-orm/errors.js
 class DrizzleError extends Error {
   static [entityKind] = "DrizzleError";
   constructor({ message, cause }) {
@@ -2033,17 +2033,17 @@ class TransactionRollbackError extends DrizzleError {
   }
 }
 
-// ../node_modules/drizzle-orm/sql/functions/aggregate.js
+// ../../ts-spaces/uno-multiplayer/node_modules/drizzle-orm/sql/functions/aggregate.js
 function count(expression) {
   return sql`count(${expression || sql.raw("*")})`.mapWith(Number);
 }
 
-// ../node_modules/drizzle-orm/sqlite-core/view-base.js
+// ../../ts-spaces/uno-multiplayer/node_modules/drizzle-orm/sqlite-core/view-base.js
 class SQLiteViewBase extends View {
   static [entityKind] = "SQLiteViewBase";
 }
 
-// ../node_modules/drizzle-orm/sqlite-core/dialect.js
+// ../../ts-spaces/uno-multiplayer/node_modules/drizzle-orm/sqlite-core/dialect.js
 class SQLiteDialect {
   static [entityKind] = "SQLiteDialect";
   casing;
@@ -2653,7 +2653,7 @@ class SQLiteAsyncDialect extends SQLiteDialect {
   }
 }
 
-// ../node_modules/drizzle-orm/query-builders/query-builder.js
+// ../../ts-spaces/uno-multiplayer/node_modules/drizzle-orm/query-builders/query-builder.js
 class TypedQueryBuilder {
   static [entityKind] = "TypedQueryBuilder";
   getSelectedFields() {
@@ -2661,7 +2661,7 @@ class TypedQueryBuilder {
   }
 }
 
-// ../node_modules/drizzle-orm/sqlite-core/query-builders/select.js
+// ../../ts-spaces/uno-multiplayer/node_modules/drizzle-orm/sqlite-core/query-builders/select.js
 class SQLiteSelectBuilder {
   static [entityKind] = "SQLiteSelectBuilder";
   fields;
@@ -2959,7 +2959,7 @@ var unionAll = createSetOperator("union", true);
 var intersect = createSetOperator("intersect", false);
 var except = createSetOperator("except", false);
 
-// ../node_modules/drizzle-orm/sqlite-core/query-builders/query-builder.js
+// ../../ts-spaces/uno-multiplayer/node_modules/drizzle-orm/sqlite-core/query-builders/query-builder.js
 class QueryBuilder {
   static [entityKind] = "SQLiteQueryBuilder";
   dialect;
@@ -3018,7 +3018,7 @@ class QueryBuilder {
   }
 }
 
-// ../node_modules/drizzle-orm/sqlite-core/query-builders/insert.js
+// ../../ts-spaces/uno-multiplayer/node_modules/drizzle-orm/sqlite-core/query-builders/insert.js
 class SQLiteInsertBuilder {
   constructor(table, session, dialect, withList) {
     this.table = table;
@@ -3127,7 +3127,7 @@ class SQLiteInsertBase extends QueryPromise {
   }
 }
 
-// ../node_modules/drizzle-orm/sqlite-core/query-builders/update.js
+// ../../ts-spaces/uno-multiplayer/node_modules/drizzle-orm/sqlite-core/query-builders/update.js
 class SQLiteUpdateBuilder {
   constructor(table, session, dialect, withList) {
     this.table = table;
@@ -3231,7 +3231,7 @@ class SQLiteUpdateBase extends QueryPromise {
   }
 }
 
-// ../node_modules/drizzle-orm/sqlite-core/query-builders/count.js
+// ../../ts-spaces/uno-multiplayer/node_modules/drizzle-orm/sqlite-core/query-builders/count.js
 class SQLiteCountBuilder extends SQL {
   constructor(params) {
     super(SQLiteCountBuilder.buildEmbeddedCount(params.source, params.filters).queryChunks);
@@ -3266,7 +3266,7 @@ class SQLiteCountBuilder extends SQL {
   }
 }
 
-// ../node_modules/drizzle-orm/sqlite-core/query-builders/query.js
+// ../../ts-spaces/uno-multiplayer/node_modules/drizzle-orm/sqlite-core/query-builders/query.js
 class RelationalQueryBuilder {
   constructor(mode, fullSchema, schema, tableNamesMap, table, tableConfig, dialect, session) {
     this.mode = mode;
@@ -3360,7 +3360,7 @@ class SQLiteSyncRelationalQuery extends SQLiteRelationalQuery {
   }
 }
 
-// ../node_modules/drizzle-orm/sqlite-core/query-builders/raw.js
+// ../../ts-spaces/uno-multiplayer/node_modules/drizzle-orm/sqlite-core/query-builders/raw.js
 class SQLiteRaw extends QueryPromise {
   constructor(execute, getSQL, action, dialect, mapBatchResult) {
     super();
@@ -3386,7 +3386,7 @@ class SQLiteRaw extends QueryPromise {
   }
 }
 
-// ../node_modules/drizzle-orm/sqlite-core/db.js
+// ../../ts-spaces/uno-multiplayer/node_modules/drizzle-orm/sqlite-core/db.js
 class BaseSQLiteDatabase {
   constructor(resultKind, dialect, session, schema) {
     this.resultKind = resultKind;
@@ -3509,7 +3509,7 @@ class BaseSQLiteDatabase {
   }
 }
 
-// ../node_modules/drizzle-orm/cache/core/cache.js
+// ../../ts-spaces/uno-multiplayer/node_modules/drizzle-orm/cache/core/cache.js
 class Cache {
   static [entityKind] = "Cache";
 }
@@ -3535,7 +3535,7 @@ async function hashQuery(sql, params) {
   return hashHex;
 }
 
-// ../node_modules/drizzle-orm/sqlite-core/session.js
+// ../../ts-spaces/uno-multiplayer/node_modules/drizzle-orm/sqlite-core/session.js
 class ExecuteResultSync extends QueryPromise {
   constructor(resultCb) {
     super();
@@ -3708,7 +3708,7 @@ class SQLiteTransaction extends BaseSQLiteDatabase {
   }
 }
 
-// ../node_modules/drizzle-orm/sqlite-proxy/session.js
+// ../../ts-spaces/uno-multiplayer/node_modules/drizzle-orm/sqlite-proxy/session.js
 class SQLiteRemoteSession extends SQLiteSession {
   constructor(client, dialect, schema, batchCLient, options = {}) {
     super(dialect);
@@ -3860,7 +3860,7 @@ class RemotePreparedQuery extends SQLitePreparedQuery {
   }
 }
 
-// ../node_modules/drizzle-orm/sqlite-proxy/driver.js
+// ../../ts-spaces/uno-multiplayer/node_modules/drizzle-orm/sqlite-proxy/driver.js
 class SqliteRemoteDatabase extends BaseSQLiteDatabase {
   static [entityKind] = "SqliteRemoteDatabase";
   async batch(batch) {
@@ -3906,7 +3906,7 @@ function drizzle(callback, batchCallback, config) {
   return db;
 }
 
-// ../node_modules/zod/v4/core/core.js
+// ../../ts-spaces/uno-multiplayer/node_modules/zod/v4/core/core.js
 var _a;
 function $constructor(name, initializer, params) {
   function init(inst, def) {
@@ -3981,7 +3981,7 @@ function config(newConfig) {
     Object.assign(globalConfig, newConfig);
   return globalConfig;
 }
-// ../node_modules/zod/v4/core/util.js
+// ../../ts-spaces/uno-multiplayer/node_modules/zod/v4/core/util.js
 function getEnumValues(entries) {
   const numericValues = Object.values(entries).filter((v) => typeof v === "number");
   const values = Object.entries(entries).filter(([k, _]) => numericValues.indexOf(+k) === -1).map(([_, v]) => v);
@@ -4382,7 +4382,7 @@ function issue(...args) {
   return { ...iss };
 }
 
-// ../node_modules/zod/v4/core/errors.js
+// ../../ts-spaces/uno-multiplayer/node_modules/zod/v4/core/errors.js
 var initializer = (inst, def) => {
   inst.name = "$ZodError";
   Object.defineProperty(inst, "_zod", {
@@ -4451,7 +4451,7 @@ function formatError(error, mapper = (issue) => issue.message) {
   return fieldErrors;
 }
 
-// ../node_modules/zod/v4/core/parse.js
+// ../../ts-spaces/uno-multiplayer/node_modules/zod/v4/core/parse.js
 var _parse = (_Err) => (schema, value, _ctx, _params) => {
   const ctx = _ctx ? { ..._ctx, async: false } : { async: false };
   const result = schema._zod.run({ value, issues: [] }, ctx);
@@ -4528,7 +4528,7 @@ var _safeEncodeAsync = (_Err) => async (schema, value, _ctx) => {
 var _safeDecodeAsync = (_Err) => async (schema, value, _ctx) => {
   return _safeParseAsync(_Err)(schema, value, _ctx);
 };
-// ../node_modules/zod/v4/core/regexes.js
+// ../../ts-spaces/uno-multiplayer/node_modules/zod/v4/core/regexes.js
 var cuid = /^[cC][0-9a-z]{6,}$/;
 var cuid2 = /^[0-9a-z]+$/;
 var ulid = /^[0-9A-HJKMNP-TV-Za-hjkmnp-tv-z]{26}$/;
@@ -4585,7 +4585,7 @@ var boolean = /^(?:true|false)$/i;
 var lowercase = /^[^A-Z]*$/;
 var uppercase = /^[^a-z]*$/;
 
-// ../node_modules/zod/v4/core/checks.js
+// ../../ts-spaces/uno-multiplayer/node_modules/zod/v4/core/checks.js
 var $ZodCheck = /* @__PURE__ */ $constructor("$ZodCheck", (inst, def) => {
   var _a;
   inst._zod ?? (inst._zod = {});
@@ -4974,7 +4974,7 @@ var $ZodCheckOverwrite = /* @__PURE__ */ $constructor("$ZodCheckOverwrite", (ins
   };
 });
 
-// ../node_modules/zod/v4/core/doc.js
+// ../../ts-spaces/uno-multiplayer/node_modules/zod/v4/core/doc.js
 class Doc {
   constructor(args = []) {
     this.content = [];
@@ -5012,14 +5012,14 @@ class Doc {
   }
 }
 
-// ../node_modules/zod/v4/core/versions.js
+// ../../ts-spaces/uno-multiplayer/node_modules/zod/v4/core/versions.js
 var version2 = {
   major: 4,
   minor: 4,
   patch: 3
 };
 
-// ../node_modules/zod/v4/core/schemas.js
+// ../../ts-spaces/uno-multiplayer/node_modules/zod/v4/core/schemas.js
 var $ZodType = /* @__PURE__ */ $constructor("$ZodType", (inst, def) => {
   var _a;
   inst ?? (inst = {});
@@ -5972,6 +5972,132 @@ function handleIntersectionResults(result, left, right) {
   result.value = merged.data;
   return result;
 }
+var $ZodRecord = /* @__PURE__ */ $constructor("$ZodRecord", (inst, def) => {
+  $ZodType.init(inst, def);
+  inst._zod.parse = (payload, ctx) => {
+    const input = payload.value;
+    if (!isPlainObject(input)) {
+      payload.issues.push({
+        expected: "record",
+        code: "invalid_type",
+        input,
+        inst
+      });
+      return payload;
+    }
+    const proms = [];
+    const values = def.keyType._zod.values;
+    if (values) {
+      payload.value = {};
+      const recordKeys = new Set;
+      for (const key of values) {
+        if (typeof key === "string" || typeof key === "number" || typeof key === "symbol") {
+          recordKeys.add(typeof key === "number" ? key.toString() : key);
+          const keyResult = def.keyType._zod.run({ value: key, issues: [] }, ctx);
+          if (keyResult instanceof Promise) {
+            throw new Error("Async schemas not supported in object keys currently");
+          }
+          if (keyResult.issues.length) {
+            payload.issues.push({
+              code: "invalid_key",
+              origin: "record",
+              issues: keyResult.issues.map((iss) => finalizeIssue(iss, ctx, config())),
+              input: key,
+              path: [key],
+              inst
+            });
+            continue;
+          }
+          const outKey = keyResult.value;
+          const result = def.valueType._zod.run({ value: input[key], issues: [] }, ctx);
+          if (result instanceof Promise) {
+            proms.push(result.then((result) => {
+              if (result.issues.length) {
+                payload.issues.push(...prefixIssues(key, result.issues));
+              }
+              payload.value[outKey] = result.value;
+            }));
+          } else {
+            if (result.issues.length) {
+              payload.issues.push(...prefixIssues(key, result.issues));
+            }
+            payload.value[outKey] = result.value;
+          }
+        }
+      }
+      let unrecognized;
+      for (const key in input) {
+        if (!recordKeys.has(key)) {
+          unrecognized = unrecognized ?? [];
+          unrecognized.push(key);
+        }
+      }
+      if (unrecognized && unrecognized.length > 0) {
+        payload.issues.push({
+          code: "unrecognized_keys",
+          input,
+          inst,
+          keys: unrecognized
+        });
+      }
+    } else {
+      payload.value = {};
+      for (const key of Reflect.ownKeys(input)) {
+        if (key === "__proto__")
+          continue;
+        if (!Object.prototype.propertyIsEnumerable.call(input, key))
+          continue;
+        let keyResult = def.keyType._zod.run({ value: key, issues: [] }, ctx);
+        if (keyResult instanceof Promise) {
+          throw new Error("Async schemas not supported in object keys currently");
+        }
+        const checkNumericKey = typeof key === "string" && number.test(key) && keyResult.issues.length;
+        if (checkNumericKey) {
+          const retryResult = def.keyType._zod.run({ value: Number(key), issues: [] }, ctx);
+          if (retryResult instanceof Promise) {
+            throw new Error("Async schemas not supported in object keys currently");
+          }
+          if (retryResult.issues.length === 0) {
+            keyResult = retryResult;
+          }
+        }
+        if (keyResult.issues.length) {
+          if (def.mode === "loose") {
+            payload.value[key] = input[key];
+          } else {
+            payload.issues.push({
+              code: "invalid_key",
+              origin: "record",
+              issues: keyResult.issues.map((iss) => finalizeIssue(iss, ctx, config())),
+              input: key,
+              path: [key],
+              inst
+            });
+          }
+          continue;
+        }
+        const result = def.valueType._zod.run({ value: input[key], issues: [] }, ctx);
+        if (result instanceof Promise) {
+          proms.push(result.then((result) => {
+            if (result.issues.length) {
+              payload.issues.push(...prefixIssues(key, result.issues));
+            }
+            payload.value[keyResult.value] = result.value;
+          }));
+        } else {
+          if (result.issues.length) {
+            payload.issues.push(...prefixIssues(key, result.issues));
+          }
+          payload.value[keyResult.value] = result.value;
+        }
+      }
+    }
+    if (proms.length) {
+      return Promise.all(proms).then(() => payload);
+    }
+    return payload;
+  };
+});
 var $ZodEnum = /* @__PURE__ */ $constructor("$ZodEnum", (inst, def) => {
   $ZodType.init(inst, def);
   const values = getEnumValues(def.entries);
@@ -6279,7 +6405,7 @@ function handleRefineResult(result, payload, input, inst) {
     payload.issues.push(issue(_iss));
   }
 }
-// ../node_modules/zod/v4/core/registries.js
+// ../../ts-spaces/uno-multiplayer/node_modules/zod/v4/core/registries.js
 var _a2;
 var $output = Symbol("ZodOutput");
 var $input = Symbol("ZodInput");
@@ -6329,7 +6455,7 @@ function registry() {
 }
 (_a2 = globalThis).__zod_globalRegistry ?? (_a2.__zod_globalRegistry = registry());
 var globalRegistry = globalThis.__zod_globalRegistry;
-// ../node_modules/zod/v4/core/api.js
+// ../../ts-spaces/uno-multiplayer/node_modules/zod/v4/core/api.js
 function _string(Class, params) {
   return new Class({
     type: "string",
@@ -6778,7 +6904,7 @@ function _check(fn, params) {
   ch._zod.check = fn;
   return ch;
 }
-// ../node_modules/zod/v4/core/to-json-schema.js
+// ../../ts-spaces/uno-multiplayer/node_modules/zod/v4/core/to-json-schema.js
 function initializeContext(params) {
   let target = params?.target ?? "draft-2020-12";
   if (target === "draft-4")
@@ -7130,7 +7256,7 @@ var createStandardJSONSchemaMethod = (schema, io, processors = {}) => (params) =
   extractDefs(ctx, schema);
   return finalize(ctx, schema);
 };
-// ../node_modules/zod/v4/core/json-schema-processors.js
+// ../../ts-spaces/uno-multiplayer/node_modules/zod/v4/core/json-schema-processors.js
 var formatMap = {
   guid: "uuid",
   url: "uri",
@@ -7347,6 +7473,42 @@ var intersectionProcessor = (schema, ctx, json, params) => {
   ];
   json.allOf = allOf;
 };
+var recordProcessor = (schema, ctx, _json, params) => {
+  const json = _json;
+  const def = schema._zod.def;
+  json.type = "object";
+  const keyType = def.keyType;
+  const keyBag = keyType._zod.bag;
+  const patterns = keyBag?.patterns;
+  if (def.mode === "loose" && patterns && patterns.size > 0) {
+    const valueSchema = process2(def.valueType, ctx, {
+      ...params,
+      path: [...params.path, "patternProperties", "*"]
+    });
+    json.patternProperties = {};
+    for (const pattern of patterns) {
+      json.patternProperties[pattern.source] = valueSchema;
+    }
+  } else {
+    if (ctx.target === "draft-07" || ctx.target === "draft-2020-12") {
+      json.propertyNames = process2(def.keyType, ctx, {
+        ...params,
+        path: [...params.path, "propertyNames"]
+      });
+    }
+    json.additionalProperties = process2(def.valueType, ctx, {
+      ...params,
+      path: [...params.path, "additionalProperties"]
+    });
+  }
+  const keyValues = keyType._zod.values;
+  if (keyValues) {
+    const validKeyValues = [...keyValues].filter((v) => typeof v === "string" || typeof v === "number");
+    if (validKeyValues.length > 0) {
+      json.required = validKeyValues;
+    }
+  }
+};
 var nullableProcessor = (schema, ctx, json, params) => {
   const def = schema._zod.def;
   const inner = process2(def.innerType, ctx, params);
@@ -7413,7 +7575,7 @@ var optionalProcessor = (schema, ctx, _json, params) => {
   const seen = ctx.seen.get(schema);
   seen.ref = def.innerType;
 };
-// ../node_modules/zod/v4/classic/iso.js
+// ../../ts-spaces/uno-multiplayer/node_modules/zod/v4/classic/iso.js
 var ZodISODateTime = /* @__PURE__ */ $constructor("ZodISODateTime", (inst, def) => {
   $ZodISODateTime.init(inst, def);
   ZodStringFormat.init(inst, def);
@@ -7443,7 +7605,7 @@ function duration2(params) {
   return _isoDuration(ZodISODuration, params);
 }
 
-// ../node_modules/zod/v4/classic/errors.js
+// ../../ts-spaces/uno-multiplayer/node_modules/zod/v4/classic/errors.js
 var initializer2 = (inst, issues) => {
   $ZodError.init(inst, issues);
   inst.name = "ZodError";
@@ -7477,7 +7639,7 @@ var ZodRealError = /* @__PURE__ */ $constructor("ZodError", initializer2, {
   Parent: Error
 });
 
-// ../node_modules/zod/v4/classic/parse.js
+// ../../ts-spaces/uno-multiplayer/node_modules/zod/v4/classic/parse.js
 var parse3 = /* @__PURE__ */ _parse(ZodRealError);
 var parseAsync2 = /* @__PURE__ */ _parseAsync(ZodRealError);
 var safeParse2 = /* @__PURE__ */ _safeParse(ZodRealError);
@@ -7491,7 +7653,7 @@ var safeDecode = /* @__PURE__ */ _safeDecode(ZodRealError);
 var safeEncodeAsync = /* @__PURE__ */ _safeEncodeAsync(ZodRealError);
 var safeDecodeAsync = /* @__PURE__ */ _safeDecodeAsync(ZodRealError);
 
-// ../node_modules/zod/v4/classic/schemas.js
+// ../../ts-spaces/uno-multiplayer/node_modules/zod/v4/classic/schemas.js
 var _installedGroups = /* @__PURE__ */ new WeakMap;
 function _installLazyMethods(inst, group, methods) {
   const proto = Object.getPrototypeOf(inst);
@@ -8028,6 +8190,29 @@ function intersection(left, right) {
     right
   });
 }
+var ZodRecord = /* @__PURE__ */ $constructor("ZodRecord", (inst, def) => {
+  $ZodRecord.init(inst, def);
+  ZodType.init(inst, def);
+  inst._zod.processJSONSchema = (ctx, json, params) => recordProcessor(inst, ctx, json, params);
+  inst.keyType = def.keyType;
+  inst.valueType = def.valueType;
+});
+function record(keyType, valueType, params) {
+  if (!valueType || !valueType._zod) {
+    return new ZodRecord({
+      type: "record",
+      keyType: string2(),
+      valueType: keyType,
+      ...normalizeParams(valueType)
+    });
+  }
+  return new ZodRecord({
+    type: "record",
+    keyType,
+    valueType,
+    ...normalizeParams(params)
+  });
+}
 var ZodEnum = /* @__PURE__ */ $constructor("ZodEnum", (inst, def) => {
   $ZodEnum.init(inst, def);
   ZodType.init(inst, def);
@@ -8389,6 +8574,16 @@ var googleAccounts = sqliteTable("google_accounts", {
   createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull().$defaultFn(() => new Date),
   updatedAt: integer("updated_at", { mode: "timestamp_ms" }).notNull().$defaultFn(() => new Date)
 });
+var userAccounts = sqliteTable("user_accounts", {
+  usernameKey: text("username_key").primaryKey(),
+  username: text("username").notNull(),
+  identityKey: text("identity_key").notNull().unique(),
+  passwordHash: text("password_hash").notNull(),
+  failedAttempts: integer("failed_attempts").notNull().default(0),
+  lockedUntil: integer("locked_until", { mode: "timestamp_ms" }),
+  createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull().$defaultFn(() => new Date),
+  updatedAt: integer("updated_at", { mode: "timestamp_ms" }).notNull().$defaultFn(() => new Date)
+});
 var dailyStats = sqliteTable("daily_stats", {
   identityKey: text("identity_key").notNull(),
   day: text("day").notNull(),
@@ -8400,6 +8595,36 @@ var dailyStats = sqliteTable("daily_stats", {
   points: integer("points").notNull().default(0),
   updatedAt: integer("updated_at", { mode: "timestamp_ms" }).notNull().$defaultFn(() => new Date)
 }, (t) => [primaryKey({ columns: [t.identityKey, t.day] })]);
+var tournamentTrophies = sqliteTable("tournament_trophies", {
+  identityKey: text("identity_key").notNull(),
+  tournamentCode: text("tournament_code").notNull(),
+  title: text("title").notNull(),
+  points: integer("points").notNull().default(0),
+  createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull().$defaultFn(() => new Date)
+}, (t) => [primaryKey({ columns: [t.tournamentCode, t.identityKey] })]);
+var playerWallet = sqliteTable("player_wallet", {
+  identityKey: text("identity_key").primaryKey(),
+  xpBalance: integer("xp_balance").notNull().default(0),
+  owned: text("owned").notNull().default("[]"),
+  equipped: text("equipped").notNull().default("{}"),
+  tickets: integer("tickets").notNull().default(0),
+  lastGames: integer("last_games").notNull().default(0),
+  lastWins: integer("last_wins").notNull().default(0),
+  dailyClaimDay: text("daily_claim_day"),
+  dailyStreak: integer("daily_streak").notNull().default(0),
+  redeemed: text("redeemed").notNull().default("[]"),
+  coins: integer("coins").notNull().default(500),
+  seasonXp: integer("season_xp").notNull().default(0),
+  doubleUntil: integer("double_until", { mode: "timestamp_ms" }),
+  updatedAt: integer("updated_at", { mode: "timestamp_ms" }).notNull().$defaultFn(() => new Date)
+});
+var xpTransfers = sqliteTable("xp_transfers", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  fromKey: text("from_key").notNull(),
+  toKey: text("to_key").notNull(),
+  amount: integer("amount").notNull(),
+  createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull().$defaultFn(() => new Date)
+});
 
 // src/actions.ts
 var COLORS = ["R", "Y", "G", "B"];
@@ -8467,7 +8692,7 @@ var LEVEL_TITLES = [
   [18, "কিংবদন্তি"]
 ];
 function levelInfo(wins, games, points) {
-  const xp = wins * 120 + games * 25 + points;
+  const xp = wins * 250 + games * 60 + points * 2;
   let level = 1;
   let floor = 0;
   let span = 100;
@@ -8524,6 +8749,195 @@ function identityKey(ctx, clientKey) {
       return `owner:${v.ownerUserId}`;
   }
   return `guest:${clientKey}`;
+}
+async function requireAccount(ctx, clientKey) {
+  const me = identityKey(ctx, clientKey);
+  if (!me.startsWith("guest:"))
+    return;
+  const db = ctx.db();
+  const user = (await db.select({ k: userAccounts.identityKey }).from(userAccounts).where(eq(userAccounts.identityKey, me)).limit(1))[0];
+  if (user)
+    return;
+  const google = (await db.select({ k: googleAccounts.identityKey }).from(googleAccounts).where(eq(googleAccounts.identityKey, me)).limit(1))[0];
+  if (google)
+    return;
+  throw new Error("খেলতে আগে account খোলো বা sign in করো");
+}
+var STORE_ITEMS = [
+  { id: "card-skin-gold", name: "Premium card skin — সোনালি", price: 800, slot: "cardSkin", kind: "own" },
+  { id: "voice-premium", name: "Premium voice effect", price: 600, slot: "voice", kind: "own" },
+  { id: "avatar-frame-diamond", name: "Avatar frame — হীরা", price: 700, slot: "frame", kind: "own" },
+  { id: "board-theme-neon", name: "Board theme — Neon", price: 650, slot: "board", kind: "own" },
+  { id: "win-effect-fireworks", name: "Win effect — Fireworks", price: 500, slot: "winEffect", kind: "own" },
+  { id: "name-color-gold", name: "নামের রঙ — সোনালি", price: 400, slot: "nameColor", kind: "own" },
+  { id: "gif-pack-premium", name: "Premium GIF pack", price: 450, slot: "gifPack", kind: "own" },
+  { id: "title-card-king", name: "Title — কার্ডের রাজা", price: 550, slot: "title", kind: "own" },
+  { id: "sound-pack-premium", name: "Card sound pack", price: 350, slot: "sound", kind: "own" },
+  { id: "emoji-pack-premium", name: "Premium emoji pack", price: 300, slot: "emojiPack", kind: "own" },
+  { id: "profile-bg-galaxy", name: "Profile background — Galaxy", price: 600, slot: "profileBg", kind: "own" },
+  { id: "tournament-ticket", name: "Tournament ticket", price: 200, slot: "ticket", kind: "use" },
+  { id: "double-xp", name: "Double XP — 24 ঘণ্টা", price: 300, slot: "boost", kind: "use" },
+  { id: "lucky-draw", name: "Lucky draw", price: 50, slot: "draw", kind: "use" },
+  { id: "pet-dragon", name: "Pet — ছোট ড্রাগন", price: 900, slot: "pet", kind: "own" },
+  { id: "season-pass", name: "Season pass — daily 300 XP", price: 1000, slot: "pass", kind: "own" },
+  { id: "custom-card-design", name: "নিজের card design", price: 1000, slot: "cardSkin", kind: "own" },
+  { id: "voice-taunt-pack", name: "Voice taunt pack", price: 500, slot: "taunt", kind: "own" },
+  { id: "animated-avatar", name: "Animated avatar", price: 750, slot: "avatarAnim", kind: "own" },
+  { id: "room-decoration", name: "Room decoration", price: 550, slot: "roomDeco", kind: "own" },
+  { id: "plus4-effect-fire", name: "Special +4 effect — আগুন", price: 650, slot: "plus4", kind: "own" },
+  { id: "vip-badge", name: "VIP badge", price: 1200, slot: "badge", kind: "own" },
+  { id: "gift-pack", name: "Gift pack — বন্ধুকে gift", price: 250, slot: "gift", kind: "own" },
+  { id: "mystery-box", name: "Mystery box", price: 300, slot: "box", kind: "use" }
+];
+var SUB_GROUPS = [
+  ["card-skin", "Card skin", 42, 200, "cardSkin"],
+  ["voice-fx", "Voice effect", 10, 150, "voice"],
+  ["pet", "Pet", 42, 450, "pet"],
+  ["frame", "Avatar frame", 10, 250, "frame"],
+  ["board", "Board theme", 10, 400, "board"],
+  ["win-fx", "Win effect", 8, 350, "winEffect"],
+  ["name-color", "নামের রঙ", 10, 180, "nameColor"],
+  ["gif-pack", "GIF pack", 36, 300, "gifPack"],
+  ["title", "Title", 10, 220, "title"],
+  ["sound-pack", "Sound pack", 8, 160, "sound"],
+  ["emoji-pack", "Emoji pack", 48, 140, "emojiPack"],
+  ["profile-bg", "Profile background", 24, 320, "profileBg"],
+  ["taunt", "Voice taunt", 8, 120, "taunt"],
+  ["anim-avatar", "Animated avatar", 8, 500, "avatarAnim"],
+  ["room-deco", "Room decoration", 8, 380, "roomDeco"],
+  ["plus4-fx", "+4 effect", 8, 420, "plus4"],
+  ["vip", "VIP badge", 5, 1000, "badge"],
+  ["gift", "Gift pack", 6, 150, "gift"],
+  ["custom-card", "নিজের card design", 10, 500, "cardSkin"]
+];
+var PREMIUM_SKIN_PRICES = [15000, 14000, 12000, 11000, 1e4, 12000, 9000, 13000, 1e4, 8000, 11000, 14000];
+for (const [prefix, name, count, base, slot] of SUB_GROUPS) {
+  for (let i = 1;i <= count; i++) {
+    STORE_ITEMS.push({
+      id: `${prefix}-${String(i).padStart(2, "0")}`,
+      name: `${name} ${i}`,
+      price: prefix === "card-skin" && i > 30 ? PREMIUM_SKIN_PRICES[i - 31] : prefix === "card-skin" ? base + (i - 1) * 45 : base + (i - 1) * Math.round(base * 0.45),
+      slot,
+      kind: "own"
+    });
+  }
+}
+function xpDhakaDay(d) {
+  return new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Dhaka" }).format(d);
+}
+var DAILY_REWARDS = [
+  { xp: 100, coins: 50, tickets: 0 },
+  { xp: 150, coins: 75, tickets: 0 },
+  { xp: 200, coins: 100, tickets: 0 },
+  { xp: 250, coins: 150, tickets: 0 },
+  { xp: 300, coins: 200, tickets: 1 },
+  { xp: 400, coins: 300, tickets: 0 },
+  { xp: 600, coins: 500, tickets: 2 }
+];
+function dailyRewardState(w) {
+  const today = xpDhakaDay(new Date);
+  const yesterday = xpDhakaDay(new Date(Date.now() - 86400000));
+  const claimedToday = w.dailyClaimDay === today;
+  const nextStreak = claimedToday ? Math.max(1, w.dailyStreak) : w.dailyClaimDay === yesterday ? w.dailyStreak % 7 + 1 : 1;
+  return {
+    today,
+    claimedToday,
+    streak: w.dailyStreak,
+    nextStreak,
+    reward: DAILY_REWARDS[nextStreak - 1]
+  };
+}
+async function loadWallet(ctx, me) {
+  const db = ctx.db();
+  const row = (await db.select().from(playerWallet).where(eq(playerWallet.identityKey, me)).limit(1))[0];
+  const stats = (await db.select().from(playerStats).where(eq(playerStats.identityKey, me)).limit(1))[0];
+  const games = stats?.games ?? 0;
+  const wins = stats?.wins ?? 0;
+  const w = row ? {
+    identityKey: me,
+    balance: row.xpBalance,
+    owned: JSON.parse(row.owned),
+    equipped: JSON.parse(row.equipped),
+    tickets: row.tickets,
+    lastGames: row.lastGames,
+    lastWins: row.lastWins,
+    dailyClaimDay: row.dailyClaimDay,
+    dailyStreak: row.dailyStreak ?? 0,
+    redeemed: JSON.parse(row.redeemed || "[]"),
+    coins: row.coins ?? 500,
+    seasonXp: row.seasonXp ?? 0,
+    doubleUntil: row.doubleUntil,
+    granted: 0
+  } : {
+    identityKey: me,
+    balance: 200,
+    owned: [],
+    equipped: {},
+    tickets: 0,
+    lastGames: 0,
+    lastWins: 0,
+    dailyClaimDay: null,
+    dailyStreak: 0,
+    redeemed: [],
+    coins: 500,
+    seasonXp: 0,
+    doubleUntil: null,
+    granted: 200
+  };
+  const newGames = Math.max(0, games - w.lastGames);
+  const newWins = Math.max(0, wins - w.lastWins);
+  if (newGames > 0 || newWins > 0) {
+    let grant = newGames * 30 + newWins * 80;
+    if (w.doubleUntil && w.doubleUntil.getTime() > Date.now())
+      grant *= 2;
+    w.balance += grant;
+    w.coins += newGames * 20 + newWins * 50;
+    w.seasonXp += newGames * 10 + newWins * 25;
+    w.granted += grant;
+    w.lastGames = games;
+    w.lastWins = wins;
+  }
+  await saveWallet(ctx, w);
+  return w;
+}
+async function saveWallet(ctx, w) {
+  const db = ctx.db();
+  const values = {
+    identityKey: w.identityKey,
+    xpBalance: w.balance,
+    owned: JSON.stringify(w.owned),
+    equipped: JSON.stringify(w.equipped),
+    tickets: w.tickets,
+    lastGames: w.lastGames,
+    lastWins: w.lastWins,
+    dailyClaimDay: w.dailyClaimDay,
+    dailyStreak: w.dailyStreak,
+    redeemed: JSON.stringify(w.redeemed),
+    coins: w.coins,
+    seasonXp: w.seasonXp,
+    doubleUntil: w.doubleUntil,
+    updatedAt: new Date
+  };
+  await db.insert(playerWallet).values(values).onConflictDoUpdate({
+    target: playerWallet.identityKey,
+    set: values
+  });
+}
+function walletView(w) {
+  return {
+    balance: w.balance,
+    owned: w.owned,
+    equipped: w.equipped,
+    tickets: w.tickets,
+    dailyClaimed: dailyRewardState(w).claimedToday,
+    dailyStreak: w.dailyStreak,
+    dailyNextStreak: dailyRewardState(w).nextStreak,
+    doubleActive: Boolean(w.doubleUntil && w.doubleUntil.getTime() > Date.now()),
+    granted: w.granted,
+    coins: w.coins,
+    seasonXp: w.seasonXp,
+    claimedTiers: w.redeemed.filter((r) => r.startsWith("tier:"))
+  };
 }
 var AVATAR_KEY_RE = /^avatars\/[A-Za-z0-9._-]{8,100}$/;
 async function validAvatarKey(ctx, key) {
@@ -8733,6 +9147,10 @@ function applyPlay(state, seat, card, chosenColor, unoCalled) {
   if (!player)
     return;
   player.hand = player.hand.filter((c) => c.id !== card.id);
+  if (state.tournament && (card.v === "D" || card.v === "W4")) {
+    state.tournament.power ??= [0, 0];
+    state.tournament.power[seat] = (state.tournament.power[seat] ?? 0) + 1;
+  }
   state.discard.push(card);
   state.currentColor = card.c === "W" ? chosenColor ?? "R" : card.c;
   state.hasDrawn = false;
@@ -9666,38 +10084,172 @@ function buildMatches(size, entrants) {
   }
   return matches;
 }
+function pointRules(t) {
+  const r = t.pointRules;
+  const num = (v, fallback) => typeof v === "number" && v >= 0 ? v : fallback;
+  const gameWin = num(r?.gameWin, 10) || 10;
+  return {
+    gameWin,
+    seriesWin: num(r?.seriesWin, 15),
+    championBonus: num(r?.championBonus, TOURNAMENT_BONUS_POINTS),
+    streak2: num(r?.streak2, 5),
+    streak3: num(r?.streak3, 10),
+    comeback: num(r?.comeback, 10),
+    sweep: num(r?.sweep, 10),
+    mvp: num(r?.mvp, 10),
+    place2: num(r?.place2, Math.round(gameWin / 2)),
+    place3: num(r?.place3, Math.round(gameWin / 5)),
+    place4: num(r?.place4, 0)
+  };
+}
 function tournamentStandings(t, stage) {
+  const rules = pointRules(t);
   const rows = t.entrants.map((_, index) => ({
     index,
     gameWins: 0,
     seriesWins: 0,
-    points: 0
+    points: 0,
+    gamePoints: 0,
+    doubleBonus: 0,
+    streakBonus: 0,
+    comebackBonus: 0,
+    seriesBonus: 0,
+    sweepBonus: 0,
+    mvpBonus: 0,
+    powerCards: 0,
+    bestStreak: 0
   }));
+  const bestOf = t.bestOf || 1;
   for (const m of t.matches) {
     if (stage !== undefined && (m.stage ?? 0) !== stage)
       continue;
+    if (t.format === "ffa") {
+      const placements = Array.isArray(m.placements) ? m.placements : [];
+      const placePoints = [
+        rules.gameWin,
+        rules.place2,
+        rules.place3,
+        rules.place4
+      ];
+      placements.forEach((places, gameIndex) => {
+        places.forEach((entrant, placeIndex) => {
+          const row = rows[entrant];
+          if (!row)
+            return;
+          row.gamePoints += placePoints[placeIndex] ?? 0;
+          if (placeIndex === 0) {
+            row.gameWins += 1;
+            if (gameIndex === bestOf - 1)
+              row.doubleBonus += rules.gameWin;
+          }
+        });
+      });
+      let runWinner = -1;
+      let runLength = 0;
+      for (const winner of m.history ?? []) {
+        const row = rows[winner];
+        if (!row)
+          continue;
+        runLength = winner === runWinner ? runLength + 1 : 1;
+        runWinner = winner;
+        row.bestStreak = Math.max(row.bestStreak, runLength);
+        if (runLength === 2)
+          row.streakBonus += rules.streak2;
+        else if (runLength >= 3)
+          row.streakBonus += rules.streak3;
+      }
+      (m.powerAll ?? []).forEach((count, entrant) => {
+        const row = rows[entrant];
+        if (row)
+          row.powerCards += count;
+      });
+      continue;
+    }
     const rowA = m.a !== null ? rows[m.a] : undefined;
     const rowB = m.b !== null ? rows[m.b] : undefined;
-    if (rowA)
+    if (rowA) {
       rowA.gameWins += m.winsA;
-    if (rowB)
+      rowA.powerCards += m.powerA ?? 0;
+    }
+    if (rowB) {
       rowB.gameWins += m.winsB;
+      rowB.powerCards += m.powerB ?? 0;
+    }
+    const history = Array.isArray(m.history) ? m.history : [];
+    if (history.length > 0) {
+      let runWinner = -1;
+      let runLength = 0;
+      history.forEach((winner, gameIndex) => {
+        const row = rows[winner];
+        if (!row)
+          return;
+        row.gamePoints += rules.gameWin;
+        if (gameIndex === bestOf - 1)
+          row.doubleBonus += rules.gameWin;
+        runLength = winner === runWinner ? runLength + 1 : 1;
+        runWinner = winner;
+        row.bestStreak = Math.max(row.bestStreak, runLength);
+        if (runLength === 2)
+          row.streakBonus += rules.streak2;
+        else if (runLength >= 3)
+          row.streakBonus += rules.streak3;
+      });
+    }
+    const historyWinsA = history.filter((w) => w === m.a).length;
+    const historyWinsB = history.filter((w) => w === m.b).length;
+    if (rowA)
+      rowA.gamePoints += Math.max(0, m.winsA - historyWinsA) * rules.gameWin;
+    if (rowB)
+      rowB.gamePoints += Math.max(0, m.winsB - historyWinsB) * rules.gameWin;
     const rowW = m.status === "done" && m.winner !== null ? rows[m.winner] : undefined;
-    if (rowW) {
+    if (rowW && m.winner !== null) {
       rowW.seriesWins += 1;
+      rowW.seriesBonus += rules.seriesWin;
       const loserWins = m.winner === m.a ? m.winsB : m.winsA;
       if (loserWins === 0 && m.winsA + m.winsB > 1)
-        rowW.points += 10;
+        rowW.sweepBonus += rules.sweep;
+      let winsW = 0;
+      let winsL = 0;
+      let trailed = false;
+      for (const winner of history) {
+        if (winner === m.winner)
+          winsW += 1;
+        else
+          winsL += 1;
+        if (winsL > winsW)
+          trailed = true;
+      }
+      if (trailed)
+        rowW.comebackBonus += rules.comeback;
     }
   }
-  for (const r of rows)
-    r.points += r.gameWins * 10 + r.seriesWins * 15;
+  const maxPower = Math.max(0, ...rows.map((r) => r.powerCards));
+  if (maxPower >= 3) {
+    for (const r of rows)
+      if (r.powerCards === maxPower)
+        r.mvpBonus += rules.mvp;
+  }
+  for (const r of rows) {
+    r.points = r.gamePoints + r.doubleBonus + r.streakBonus + r.comebackBonus + r.seriesBonus + r.sweepBonus + r.mvpBonus;
+  }
   return rows;
 }
 function rankedStandings(t, stage) {
   return tournamentStandings(t, stage).sort((x, y) => y.points - x.points || y.seriesWins - x.seriesWins || y.gameWins - x.gameWins || x.index - y.index);
 }
 function advanceBracket(t) {
+  if (t.format === "ffa") {
+    const match = t.matches[0];
+    if (!match)
+      return;
+    if ((match.history?.length ?? 0) >= (t.bestOf || 1)) {
+      match.status = "done";
+      const rows = rankedStandings(t);
+      t.champion = rows[0]?.index ?? null;
+      t.phase = "finished";
+    }
+    return;
+  }
   if (t.matches.some((m) => m.a === null || m.b === null)) {
     const rounds = tournamentRounds(t.size);
     for (const m of t.matches) {
@@ -9772,10 +10324,17 @@ async function loadTournament(ctx, code) {
   t.bestOf = t.bestOf === 3 || t.bestOf === 5 ? t.bestOf : 1;
   t.bonusAwarded ??= false;
   t.stage = typeof t.stage === "number" ? t.stage : 0;
+  t.pointRules = t.pointRules && typeof t.pointRules === "object" ? t.pointRules : undefined;
+  t.format = t.format === "ffa" ? "ffa" : "duel";
   for (const m of t.matches) {
     m.winsA = typeof m.winsA === "number" ? m.winsA : 0;
     m.winsB = typeof m.winsB === "number" ? m.winsB : 0;
     m.stage = typeof m.stage === "number" ? m.stage : 0;
+    m.history = Array.isArray(m.history) ? m.history : [];
+    m.powerA = typeof m.powerA === "number" ? m.powerA : 0;
+    m.powerB = typeof m.powerB === "number" ? m.powerB : 0;
+    m.placements = Array.isArray(m.placements) ? m.placements : [];
+    m.powerAll = Array.isArray(m.powerAll) ? m.powerAll : [];
   }
   for (const e of t.entrants)
     e.avatarKey ??= null;
@@ -9802,6 +10361,20 @@ var tournamentViewSchema = object({
   bestOf: number2(),
   bonusPoints: number2(),
   stage: number2(),
+  format: _enum(["duel", "ffa"]),
+  pointRules: object({
+    gameWin: number2(),
+    seriesWin: number2(),
+    championBonus: number2(),
+    streak2: number2(),
+    streak3: number2(),
+    comeback: number2(),
+    sweep: number2(),
+    mvp: number2(),
+    place2: number2(),
+    place3: number2(),
+    place4: number2()
+  }),
   entrants: array(object({
     index: number2(),
     name: string2(),
@@ -9814,6 +10387,18 @@ var tournamentViewSchema = object({
     finalPoints: number2(),
     gameWins: number2(),
     seriesWins: number2(),
+    trophies: number2(),
+    breakdown: object({
+      gamePoints: number2(),
+      doubleBonus: number2(),
+      streakBonus: number2(),
+      comebackBonus: number2(),
+      seriesBonus: number2(),
+      sweepBonus: number2(),
+      mvpBonus: number2(),
+      powerCards: number2(),
+      bestStreak: number2()
+    }),
     stats: publicStatsSchema.nullable()
   })),
   matches: array(object({
@@ -9827,7 +10412,10 @@ var tournamentViewSchema = object({
     status: _enum(["waiting", "ready", "playing", "done"]),
     winsA: number2(),
     winsB: number2(),
-    stage: number2()
+    stage: number2(),
+    history: array(number2()),
+    powerA: number2(),
+    powerB: number2()
   }))
 });
 async function tournamentView(ctx, row, t, me) {
@@ -9836,6 +10424,12 @@ async function tournamentView(ctx, row, t, me) {
   const humanKeys = t.entrants.filter((e) => !e.isBot).map((e) => e.key);
   const statRows = humanKeys.length ? await db.select().from(playerStats).where(inArray(playerStats.identityKey, humanKeys)) : [];
   const statsByKey = new Map(statRows.map((r) => [r.identityKey, publicStats(r)]));
+  const standings = tournamentStandings(t);
+  const finalStandings = tournamentStandings(t, 1);
+  const trophyRows = humanKeys.length ? await db.select().from(tournamentTrophies).where(inArray(tournamentTrophies.identityKey, humanKeys)) : [];
+  const trophyCount = new Map;
+  for (const r of trophyRows)
+    trophyCount.set(r.identityKey, (trophyCount.get(r.identityKey) ?? 0) + 1);
   return {
     code: row.code,
     name: t.name,
@@ -9845,13 +10439,27 @@ async function tournamentView(ctx, row, t, me) {
     myEntrant: t.entrants.findIndex((e) => e.key === me),
     champion: t.champion,
     bestOf: t.bestOf || 1,
-    bonusPoints: TOURNAMENT_BONUS_POINTS,
+    bonusPoints: pointRules(t).championBonus,
+    pointRules: pointRules(t),
     stage: t.stage ?? 0,
+    format: t.format === "ffa" ? "ffa" : "duel",
     entrants: t.entrants.map((e, index) => ({
-      points: tournamentStandings(t)[index]?.points ?? 0,
-      finalPoints: tournamentStandings(t, 1)[index]?.points ?? 0,
-      gameWins: tournamentStandings(t)[index]?.gameWins ?? 0,
-      seriesWins: tournamentStandings(t)[index]?.seriesWins ?? 0,
+      points: standings[index]?.points ?? 0,
+      finalPoints: finalStandings[index]?.points ?? 0,
+      gameWins: standings[index]?.gameWins ?? 0,
+      seriesWins: standings[index]?.seriesWins ?? 0,
+      trophies: e.isBot ? 0 : trophyCount.get(e.key) ?? 0,
+      breakdown: {
+        gamePoints: standings[index]?.gamePoints ?? 0,
+        doubleBonus: standings[index]?.doubleBonus ?? 0,
+        streakBonus: standings[index]?.streakBonus ?? 0,
+        comebackBonus: standings[index]?.comebackBonus ?? 0,
+        seriesBonus: standings[index]?.seriesBonus ?? 0,
+        sweepBonus: standings[index]?.sweepBonus ?? 0,
+        mvpBonus: standings[index]?.mvpBonus ?? 0,
+        powerCards: standings[index]?.powerCards ?? 0,
+        bestStreak: standings[index]?.bestStreak ?? 0
+      },
       index,
       name: e.name,
       avatar: e.avatar,
@@ -9861,7 +10469,12 @@ async function tournamentView(ctx, row, t, me) {
       level: e.isBot ? 0 : statsByKey.get(e.key)?.level.level ?? 1,
       stats: e.isBot ? null : statsByKey.get(e.key) ?? publicStats(undefined)
     })),
-    matches: t.matches.map((m) => ({ ...m }))
+    matches: t.matches.map((m) => ({
+      ...m,
+      history: Array.isArray(m.history) ? m.history : [],
+      powerA: m.powerA ?? 0,
+      powerB: m.powerB ?? 0
+    }))
   };
 }
 var TOURNAMENT_SETTINGS = {
@@ -9915,7 +10528,8 @@ async function ensureMatchRoom(ctx, tRow, t, match) {
     matchId: match.id,
     entrants: [match.a, match.b],
     entered: [a.isBot, b.isBot],
-    createdAt: Date.now()
+    createdAt: Date.now(),
+    power: [0, 0]
   };
   startRound(state);
   if (!(a.isBot && b.isBot))
@@ -9940,7 +10554,7 @@ async function ensureMatchRoom(ctx, tRow, t, match) {
   await saveRoom(ctx, row, state);
   return { row, state };
 }
-function recordMatchGame(t, match, winnerEntrant) {
+function recordMatchGame(t, match, winnerEntrant, power) {
   if (winnerEntrant === null || match.status === "done")
     return;
   if (winnerEntrant === match.a)
@@ -9949,6 +10563,11 @@ function recordMatchGame(t, match, winnerEntrant) {
     match.winsB += 1;
   else
     return;
+  match.history = [...match.history ?? [], winnerEntrant];
+  if (power) {
+    match.powerA = (match.powerA ?? 0) + (power[0] ?? 0);
+    match.powerB = (match.powerB ?? 0) + (power[1] ?? 0);
+  }
   if (match.winsA + match.winsB >= (t.bestOf || 1)) {
     match.winner = match.winsA === match.winsB ? winnerEntrant : match.winsA > match.winsB ? match.a : match.b;
     match.status = "done";
@@ -9958,7 +10577,7 @@ function recordMatchGame(t, match, winnerEntrant) {
     match.roomCode = null;
   }
 }
-async function awardChampionBonus(ctx, t) {
+async function awardChampionBonus(ctx, t, code) {
   if (t.champion === null || t.bonusAwarded)
     return;
   const champ = t.entrants[t.champion];
@@ -9985,13 +10604,105 @@ async function awardChampionBonus(ctx, t) {
     wins: 0,
     games: 0,
     abandoned: 0,
-    points: TOURNAMENT_BONUS_POINTS
+    points: pointRules(t).championBonus
   });
   await recordDaily(ctx, player, {
     wins: 0,
     games: 0,
-    points: TOURNAMENT_BONUS_POINTS
+    points: pointRules(t).championBonus
   });
+  if (code) {
+    const db = ctx.db();
+    await db.insert(tournamentTrophies).values({
+      identityKey: champ.key,
+      tournamentCode: code,
+      title: t.name,
+      points: tournamentStandings(t)[t.champion]?.points ?? 0
+    }).onConflictDoNothing();
+  }
+}
+async function ensureFfaRoom(ctx, tRow, t, match) {
+  if (match.roomCode) {
+    try {
+      return await loadRoom(ctx, match.roomCode);
+    } catch {
+      match.roomCode = null;
+    }
+  }
+  const db = ctx.db();
+  const state = newState({
+    ...TOURNAMENT_SETTINGS,
+    maxPlayers: t.entrants.length
+  });
+  for (const e of t.entrants) {
+    state.players.push({
+      key: e.key,
+      name: e.name,
+      avatar: e.avatar,
+      avatarKey: e.avatarKey,
+      isBot: e.isBot,
+      left: false,
+      hand: [],
+      score: 0,
+      wins: 0,
+      unoArmed: false,
+      unoSettled: false,
+      shareHandWithPlaced: false,
+      place: null,
+      roundPoints: 0
+    });
+  }
+  state.tournament = {
+    code: tRow.code,
+    matchId: match.id,
+    entrants: t.entrants.map((_, i) => i),
+    entered: t.entrants.map((e) => e.isBot),
+    createdAt: Date.now(),
+    power: t.entrants.map(() => 0)
+  };
+  startRound(state);
+  if (!t.entrants.every((e) => e.isBot))
+    state.turnDeadline = null;
+  let row;
+  for (let attempt = 0;attempt < 8 && !row; attempt++) {
+    const inserted = await db.insert(rooms).values({
+      code: makeCode(),
+      hostKey: tRow.hostKey,
+      phase: state.phase,
+      isPublic: 0,
+      state: JSON.stringify(state)
+    }).onConflictDoNothing().returning();
+    row = inserted[0];
+  }
+  if (!row)
+    throw new Error("ম্যাচের রুম তৈরি করা গেল না, আবার চেষ্টা করো");
+  match.roomCode = row.code;
+  match.status = "playing";
+  await saveTournament(ctx, tRow, t);
+  await saveRoom(ctx, row, state);
+  return { row, state };
+}
+function recordFfaGame(t, match, state) {
+  if (match.status === "done" || !state.tournament)
+    return;
+  const places = state.players.map((player, seat) => ({
+    entrant: state.tournament?.entrants[seat] ?? seat,
+    place: player.place ?? 99
+  })).sort((x, y) => x.place - y.place).map((x) => x.entrant);
+  match.placements = [...match.placements ?? [], places];
+  match.history = [...match.history ?? [], places[0] ?? 0];
+  const powerAll = [...match.powerAll ?? []];
+  (state.tournament.power ?? []).forEach((count, seat) => {
+    const entrant = state.tournament?.entrants[seat] ?? seat;
+    powerAll[entrant] = (powerAll[entrant] ?? 0) + count;
+  });
+  match.powerAll = powerAll;
+  if ((match.history?.length ?? 0) >= (t.bestOf || 1)) {
+    advanceBracket(t);
+  } else {
+    match.status = "ready";
+    match.roomCode = null;
+  }
 }
 async function recordTournamentWinner(ctx, state) {
   if (state.phase !== "finished" || !state.tournament || state.winnerSeat === null)
@@ -10003,8 +10714,11 @@ async function recordTournamentWinner(ctx, state) {
       const match = t.matches.find((m) => m.id === state.tournament?.matchId);
       if (!match || match.status === "done")
         return;
-      recordMatchGame(t, match, winnerEntrant);
-      await awardChampionBonus(ctx, t);
+      if (t.format === "ffa")
+        recordFfaGame(t, match, state);
+      else
+        recordMatchGame(t, match, winnerEntrant, state.tournament.power);
+      await awardChampionBonus(ctx, t, row.code);
       await saveTournament(ctx, row, t);
       return;
     } catch (e) {
@@ -10032,6 +10746,40 @@ async function advanceTournamentBots(ctx, tRow, t) {
   if (now - t.lastBotAdvance < 900)
     return;
   let touched = false;
+  if (t.format === "ffa") {
+    const match = t.matches[0];
+    if (match && match.status === "playing" && match.roomCode) {
+      try {
+        const { row, state } = await loadRoom(ctx, match.roomCode);
+        if (state.phase === "finished" && state.winnerSeat !== null) {
+          recordFfaGame(t, match, state);
+          await awardChampionBonus(ctx, t, tRow.code);
+          t.lastBotAdvance = now;
+          await saveTournament(ctx, tRow, t);
+          return;
+        }
+        if (state.phase === "playing") {
+          let moves = 0;
+          while (state.phase === "playing" && moves < 4 && state.players[state.turn] && botControlled(state, state.players[state.turn])) {
+            botMove(state);
+            moves += 1;
+          }
+          if (moves === 0 && state.turnDeadline !== null && now > state.turnDeadline) {
+            applyTimeout(state);
+            moves = 1;
+          }
+          if (moves > 0) {
+            await saveRoom(ctx, row, state);
+            t.lastBotAdvance = now;
+            try {
+              await saveTournament(ctx, tRow, t);
+            } catch {}
+          }
+        }
+      } catch {}
+    }
+    return;
+  }
   for (const match of t.matches) {
     if (match.a === null || match.b === null || match.status === "done")
       continue;
@@ -10051,8 +10799,8 @@ async function advanceTournamentBots(ctx, tRow, t) {
       try {
         const { row, state } = await loadRoom(ctx, match.roomCode);
         if (state.phase === "finished" && state.winnerSeat !== null) {
-          recordMatchGame(t, match, state.tournament?.entrants[state.winnerSeat] ?? null);
-          await awardChampionBonus(ctx, t);
+          recordMatchGame(t, match, state.tournament?.entrants[state.winnerSeat] ?? null, state.tournament?.power);
+          await awardChampionBonus(ctx, t, tRow.code);
           touched = true;
           continue;
         }
@@ -10092,6 +10840,11 @@ async function advanceTournamentBots(ctx, tRow, t) {
         if (fm && m.winsA + m.winsB > fm.winsA + fm.winsB) {
           fm.winsA = m.winsA;
           fm.winsB = m.winsB;
+          fm.history = m.history;
+          fm.powerA = m.powerA;
+          fm.powerB = m.powerB;
+          fm.placements = m.placements;
+          fm.powerAll = m.powerAll;
           fm.winner = m.winner;
           fm.status = m.status;
           if (m.status === "ready")
@@ -10108,7 +10861,7 @@ async function advanceTournamentBots(ctx, tRow, t) {
         }
       }
       advanceBracket(fresh.t);
-      await awardChampionBonus(ctx, fresh.t);
+      await awardChampionBonus(ctx, fresh.t, fresh.row.code);
       fresh.t.lastBotAdvance = now;
       await saveTournament(ctx, fresh.row, fresh.t);
       Object.assign(t, fresh.t);
@@ -10530,6 +11283,7 @@ async function mergeIdentityInto(ctx, fromKey, toKey) {
     }
   }
   await db.delete(playerProfiles).where(eq(playerProfiles.identityKey, fromKey));
+  await db.update(tournamentTrophies).set({ identityKey: toKey }).where(eq(tournamentTrophies.identityKey, fromKey));
 }
 var friendPersonSchema = object({
   publicId: string2(),
@@ -10542,14 +11296,9 @@ var friendPersonSchema = object({
   lastSeenAt: number2()
 });
 function makePublicId() {
-  const chars = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
-  let id = "P";
-  for (let i = 0;i < 9; i++)
-    id += chars[Math.floor(Math.random() * chars.length)];
-  return id;
+  return String(1e4 + Math.floor(Math.random() * 90000));
 }
-function deterministicPublicId(identity) {
-  const chars = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
+function deterministicPublicId(identity, salt = 0) {
   const hash = (seed) => {
     let h1 = 3735928559 ^ seed;
     let h2 = 1103547991 ^ seed;
@@ -10562,15 +11311,8 @@ function deterministicPublicId(identity) {
     h2 = Math.imul(h2 ^ h2 >>> 16, 2246822507) ^ Math.imul(h1 ^ h1 >>> 13, 3266489909);
     return 4294967296 * (2097151 & h2) + (h1 >>> 0);
   };
-  let n = hash(2654435769);
-  let id = "P";
-  for (let i = 0;i < 9; i++) {
-    if (n < chars.length)
-      n = hash(n + i + 1);
-    id += chars[n % chars.length];
-    n = Math.floor(n / chars.length);
-  }
-  return id;
+  const n = hash(2654435769 ^ Math.imul(salt + 1, 2246822507));
+  return String(1e4 + n % 90000);
 }
 var SAVED_PLACEHOLDER_PREFIX = "saved:";
 async function mergePlaceholderInto(ctx, placeholderKey, me) {
@@ -10585,18 +11327,29 @@ async function upsertProfile(ctx, me, name, avatar, avatarKey) {
   const now = new Date;
   const existing = await db.select().from(playerProfiles).where(eq(playerProfiles.identityKey, me)).limit(1);
   const prev = existing[0];
-  const stableId = deterministicPublicId(me);
+  const candidates = Array.from({ length: 16 }, (_, salt) => deterministicPublicId(me, salt));
   if (prev) {
     let publicId = prev.publicId;
-    if (publicId !== stableId) {
-      const holder = await db.select().from(playerProfiles).where(eq(playerProfiles.publicId, stableId)).limit(1);
-      const held = holder[0];
-      if (!held) {
-        publicId = stableId;
-      } else if (held.identityKey === `${SAVED_PLACEHOLDER_PREFIX}${stableId}`) {
-        await mergePlaceholderInto(ctx, held.identityKey, me);
-        await db.delete(playerProfiles).where(eq(playerProfiles.identityKey, held.identityKey));
-        publicId = stableId;
+    if (!/^\d{5}$/.test(publicId)) {
+      for (const candidate of candidates) {
+        const holder = await db.select().from(playerProfiles).where(eq(playerProfiles.publicId, candidate)).limit(1);
+        const held = holder[0];
+        if (!held) {
+          publicId = candidate;
+          break;
+        }
+        if (held.identityKey === `${SAVED_PLACEHOLDER_PREFIX}${candidate}`) {
+          await mergePlaceholderInto(ctx, held.identityKey, me);
+          await db.delete(playerProfiles).where(eq(playerProfiles.identityKey, held.identityKey));
+          publicId = candidate;
+          break;
+        }
+      }
+      for (let i = 0;i < 8 && !/^\d{5}$/.test(publicId); i++) {
+        const candidate = makePublicId();
+        const holder = await db.select().from(playerProfiles).where(eq(playerProfiles.publicId, candidate)).limit(1);
+        if (!holder[0])
+          publicId = candidate;
       }
     }
     const updated = await db.update(playerProfiles).set({
@@ -10609,26 +11362,28 @@ async function upsertProfile(ctx, me, name, avatar, avatarKey) {
     }).where(eq(playerProfiles.identityKey, me)).returning();
     return updated[0] ?? prev;
   }
-  const holder = await db.select().from(playerProfiles).where(eq(playerProfiles.publicId, stableId)).limit(1);
-  const held = holder[0];
-  if (held && held.identityKey === `${SAVED_PLACEHOLDER_PREFIX}${stableId}`) {
-    await mergePlaceholderInto(ctx, held.identityKey, me);
-    const claimed = await db.update(playerProfiles).set({
-      identityKey: me,
-      name,
-      avatar,
-      avatarKey: avatarKey ?? held.avatarKey,
-      createdAt: now,
-      lastSeenAt: now,
-      updatedAt: now
-    }).where(eq(playerProfiles.identityKey, held.identityKey)).returning();
-    if (claimed[0])
-      return claimed[0];
-  }
-  for (let attempt = 0;attempt < 8; attempt++) {
+  for (const candidate of candidates) {
+    const holder = await db.select().from(playerProfiles).where(eq(playerProfiles.publicId, candidate)).limit(1);
+    const held = holder[0];
+    if (held && held.identityKey === `${SAVED_PLACEHOLDER_PREFIX}${candidate}`) {
+      await mergePlaceholderInto(ctx, held.identityKey, me);
+      const claimed = await db.update(playerProfiles).set({
+        identityKey: me,
+        name,
+        avatar,
+        avatarKey: avatarKey ?? held.avatarKey,
+        createdAt: now,
+        lastSeenAt: now,
+        updatedAt: now
+      }).where(eq(playerProfiles.identityKey, held.identityKey)).returning();
+      if (claimed[0])
+        return claimed[0];
+    }
+    if (held)
+      continue;
     const inserted = await db.insert(playerProfiles).values({
       identityKey: me,
-      publicId: held && attempt === 0 ? makePublicId() : stableId,
+      publicId: candidate,
       name,
       avatar,
       avatarKey,
@@ -10806,7 +11561,207 @@ async function rateLimitMessage(ctx, roomId, senderKey, kind, gapMs) {
   if (Date.now() - at < gapMs)
     throw new Error("একটু ধীরে — পরেরটা এক সেকেন্ড পরে পাঠাও");
 }
+var USERNAME_RE = /^[A-Za-z0-9_.-]{3,20}$/;
+var PBKDF2_ITERATIONS = 150000;
+function bytesToBase64(bytes) {
+  let binary = "";
+  for (const byte of bytes)
+    binary += String.fromCharCode(byte);
+  return btoa(binary);
+}
+function base64ToBytes(value) {
+  const binary = atob(value);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0;i < binary.length; i++)
+    bytes[i] = binary.charCodeAt(i);
+  return bytes;
+}
+async function pbkdf2(password, salt, iterations) {
+  const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(password), "PBKDF2", false, ["deriveBits"]);
+  const bits = await crypto.subtle.deriveBits({ name: "PBKDF2", hash: "SHA-256", salt, iterations }, key, 256);
+  return new Uint8Array(bits);
+}
+async function hashPassword(password) {
+  const salt = crypto.getRandomValues(new Uint8Array(16));
+  const hash = await pbkdf2(password, salt, PBKDF2_ITERATIONS);
+  return `pbkdf2$${PBKDF2_ITERATIONS}$${bytesToBase64(salt)}$${bytesToBase64(hash)}`;
+}
+async function verifyPassword(password, stored) {
+  const parts = stored.split("$");
+  if (parts.length !== 4 || parts[0] !== "pbkdf2")
+    return false;
+  const iterations = Number(parts[1]);
+  if (!Number.isInteger(iterations) || iterations < 1)
+    return false;
+  let salt;
+  let expected;
+  try {
+    salt = base64ToBytes(parts[2] ?? "");
+    expected = base64ToBytes(parts[3] ?? "");
+  } catch {
+    return false;
+  }
+  const actual = await pbkdf2(password, salt, iterations);
+  if (actual.length !== expected.length)
+    return false;
+  let diff = 0;
+  for (let i = 0;i < actual.length; i++)
+    diff |= (actual[i] ?? 0) ^ (expected[i] ?? 0);
+  return diff === 0;
+}
+function checkedUsername(raw) {
+  const username = raw.trim();
+  if (!USERNAME_RE.test(username))
+    throw new Error("Username ৩–২০ অক্ষরের হবে — শুধু English letter, number, _ . - চলবে (space নয়)");
+  return { username, key: username.toLowerCase() };
+}
 var Actions = {
+  getTrophyShelf: defineAction({
+    description: "Returns the caller's tournament trophies, champion count and season rank.",
+    request: object({ clientKey }),
+    response: object({
+      trophies: array(object({
+        title: string2(),
+        code: string2(),
+        points: number2(),
+        at: number2()
+      })),
+      championCount: number2(),
+      points: number2(),
+      rank: number2().nullable(),
+      totalPlayers: number2(),
+      season: string2()
+    }),
+    async handler(ctx, args) {
+      const me = identityKey(ctx, args.clientKey);
+      const db = ctx.db();
+      const rows = await db.select().from(tournamentTrophies).where(eq(tournamentTrophies.identityKey, me)).orderBy(desc(tournamentTrophies.createdAt)).limit(50);
+      const allStats = await db.select().from(playerStats).orderBy(desc(playerStats.points));
+      const myIndex = allStats.findIndex((r) => r.identityKey === me);
+      const nowDhaka = new Date(new Date().toLocaleString("en-US", { timeZone: "Asia/Dhaka" }));
+      const season = `${nowDhaka.getFullYear()}-${String(nowDhaka.getMonth() + 1).padStart(2, "0")}`;
+      return {
+        trophies: rows.map((r) => ({
+          title: r.title,
+          code: r.tournamentCode,
+          points: r.points,
+          at: r.createdAt.getTime()
+        })),
+        championCount: rows.length,
+        points: myIndex >= 0 ? allStats[myIndex]?.points ?? 0 : 0,
+        rank: myIndex >= 0 ? myIndex + 1 : null,
+        totalPlayers: allStats.length,
+        season
+      };
+    }
+  }),
+  getMyProfile: defineAction({
+    description: "Returns the caller's full profile for the profile page: name, photo, public ID, lifetime stats and level, leaderboard rank, tournament trophies, season, and recent daily results.",
+    request: object({ clientKey }),
+    response: object({
+      name: string2(),
+      avatar: string2(),
+      avatarUrl: string2().nullable(),
+      publicId: string2().nullable(),
+      wins: number2(),
+      games: number2(),
+      points: number2(),
+      level: levelSchema,
+      rank: number2().nullable(),
+      totalPlayers: number2(),
+      trophies: array(object({ title: string2(), points: number2(), at: number2() })),
+      championCount: number2(),
+      season: string2(),
+      recentDays: array(object({
+        day: string2(),
+        wins: number2(),
+        games: number2(),
+        points: number2()
+      }))
+    }),
+    async handler(ctx, args) {
+      const me = identityKey(ctx, args.clientKey);
+      const db = ctx.db();
+      const profile = (await db.select().from(playerProfiles).where(eq(playerProfiles.identityKey, me)).limit(1))[0];
+      const statsRow = (await db.select().from(playerStats).where(eq(playerStats.identityKey, me)).limit(1))[0];
+      const stats = publicStats(statsRow);
+      const allStats = await db.select().from(playerStats).orderBy(desc(playerStats.points));
+      const myIndex = allStats.findIndex((r) => r.identityKey === me);
+      const trophyRows = await db.select().from(tournamentTrophies).where(eq(tournamentTrophies.identityKey, me)).orderBy(desc(tournamentTrophies.createdAt)).limit(12);
+      const daily = await db.select().from(dailyStats).where(eq(dailyStats.identityKey, me)).orderBy(desc(dailyStats.day)).limit(10);
+      const urls = await avatarUrls(ctx, [profile?.avatarKey ?? null]);
+      const nowDhaka = new Date(new Date().toLocaleString("en-US", { timeZone: "Asia/Dhaka" }));
+      return {
+        name: profile?.name ?? statsRow?.name ?? "",
+        avatar: profile?.avatar ?? statsRow?.avatar ?? "\uD83E\uDD8A",
+        avatarUrl: profile?.avatarKey ? urls.get(profile.avatarKey) ?? null : null,
+        publicId: profile?.publicId ?? null,
+        wins: stats.wins,
+        games: stats.games,
+        points: stats.points,
+        level: stats.level,
+        rank: myIndex >= 0 ? myIndex + 1 : null,
+        totalPlayers: allStats.length,
+        trophies: trophyRows.map((r) => ({
+          title: r.title,
+          points: r.points,
+          at: r.createdAt.getTime()
+        })),
+        championCount: trophyRows.length,
+        season: `${nowDhaka.getFullYear()}-${String(nowDhaka.getMonth() + 1).padStart(2, "0")}`,
+        recentDays: daily.map((d) => ({
+          day: d.day,
+          wins: d.wins,
+          games: d.games,
+          points: d.points
+        }))
+      };
+    }
+  }),
+  listWatchableRooms: defineAction({
+    description: "Lists public UNO rooms currently playing that anyone can spectate.",
+    request: object({ clientKey }),
+    response: object({
+      rooms: array(object({
+        code: string2(),
+        hostName: string2(),
+        playerCount: number2(),
+        spectators: number2(),
+        round: number2()
+      }))
+    }),
+    async handler(ctx, args) {
+      const me = identityKey(ctx, args.clientKey);
+      const db = ctx.db();
+      const rows = await db.select().from(rooms).orderBy(desc(rooms.updatedAt)).limit(80);
+      const rooms2 = [];
+      for (const row of rows) {
+        if (rooms2.length >= 8)
+          break;
+        let state;
+        try {
+          state = JSON.parse(row.state);
+        } catch {
+          continue;
+        }
+        if (!Array.isArray(state.players) || !state.settings)
+          continue;
+        if (state.phase !== "playing" || !state.settings.isPublic)
+          continue;
+        if (state.players.some((pl) => pl.key === me))
+          continue;
+        const host = state.players.find((pl) => pl.key === row.hostKey);
+        rooms2.push({
+          code: row.code,
+          hostName: host?.name ?? "—",
+          playerCount: state.players.length,
+          spectators: Array.isArray(state.spectators) ? state.spectators.length : 0,
+          round: typeof state.round === "number" ? state.round : 1
+        });
+      }
+      return { rooms: rooms2 };
+    }
+  }),
   listLobby: defineAction({
     description: "Lists public UNO rooms, the caller's own rooms, and the leaderboard.",
     request: object({ clientKey }),
@@ -11024,6 +11979,7 @@ var Actions = {
     }),
     response: object({ code: string2(), room: roomViewSchema }),
     async handler(ctx, args) {
+      await requireAccount(ctx, args.clientKey);
       const me = identityKey(ctx, args.clientKey);
       const db = ctx.db();
       const cutoff = new Date(Date.now() - 7 * 24 * 3600 * 1000);
@@ -11087,6 +12043,7 @@ var Actions = {
     }),
     response: object({ code: string2(), room: roomViewSchema }),
     async handler(ctx, args) {
+      await requireAccount(ctx, args.clientKey);
       const me = identityKey(ctx, args.clientKey);
       return joinRoomInternal(ctx, me, args.code, args.name, args.avatar, args.avatarKey, args.asGuest);
     }
@@ -11130,6 +12087,7 @@ var Actions = {
     request: object({ clientKey, code: codeInput, settings: settingsInput }),
     response: object({ room: roomViewSchema }),
     async handler(ctx, args) {
+      await requireAccount(ctx, args.clientKey);
       const me = identityKey(ctx, args.clientKey);
       const { row, state } = await loadRoom(ctx, args.code);
       requireHost(row, me);
@@ -11149,6 +12107,7 @@ var Actions = {
     request: object({ clientKey, code: codeInput, seat: number2().int().min(0).max(3) }),
     response: object({ room: roomViewSchema }),
     async handler(ctx, args) {
+      await requireAccount(ctx, args.clientKey);
       const me = identityKey(ctx, args.clientKey);
       const { row, state } = await loadRoom(ctx, args.code);
       requireHost(row, me);
@@ -11178,6 +12137,7 @@ var Actions = {
     request: object({ clientKey, code: codeInput }),
     response: object({ room: roomViewSchema }),
     async handler(ctx, args) {
+      await requireAccount(ctx, args.clientKey);
       const me = identityKey(ctx, args.clientKey);
       const { row, state } = await loadRoom(ctx, args.code);
       requireHost(row, me);
@@ -11197,6 +12157,7 @@ var Actions = {
     request: object({ clientKey, code: codeInput }),
     response: object({ room: roomViewSchema }),
     async handler(ctx, args) {
+      await requireAccount(ctx, args.clientKey);
       const me = identityKey(ctx, args.clientKey);
       const { row, state } = await loadRoom(ctx, args.code);
       if (state.tournament)
@@ -11231,6 +12192,7 @@ var Actions = {
     request: object({ clientKey, code: codeInput, share: boolean2() }),
     response: object({ room: roomViewSchema }),
     async handler(ctx, args) {
+      await requireAccount(ctx, args.clientKey);
       const me = identityKey(ctx, args.clientKey);
       const { row, state } = await loadRoom(ctx, args.code);
       const player = state.players.find((pl) => pl.key === me);
@@ -11252,6 +12214,7 @@ var Actions = {
     }),
     response: object({ room: roomViewSchema }),
     async handler(ctx, args) {
+      await requireAccount(ctx, args.clientKey);
       const me = identityKey(ctx, args.clientKey);
       const { row, state } = await loadRoom(ctx, args.code);
       if (state.phase !== "playing")
@@ -11286,6 +12249,7 @@ var Actions = {
     request: object({ clientKey, code: codeInput }),
     response: object({ room: roomViewSchema }),
     async handler(ctx, args) {
+      await requireAccount(ctx, args.clientKey);
       const me = identityKey(ctx, args.clientKey);
       const { row, state } = await loadRoom(ctx, args.code);
       const seat = requireTurn(state, me);
@@ -11306,6 +12270,7 @@ var Actions = {
     request: object({ clientKey, code: codeInput }),
     response: object({ room: roomViewSchema }),
     async handler(ctx, args) {
+      await requireAccount(ctx, args.clientKey);
       const me = identityKey(ctx, args.clientKey);
       const { row, state } = await loadRoom(ctx, args.code);
       const seat = requireTurn(state, me);
@@ -11327,6 +12292,7 @@ var Actions = {
     request: object({ clientKey, code: codeInput }),
     response: object({ room: roomViewSchema }),
     async handler(ctx, args) {
+      await requireAccount(ctx, args.clientKey);
       const me = identityKey(ctx, args.clientKey);
       const { row, state } = await loadRoom(ctx, args.code);
       const seat = state.players.findIndex((p) => p.key === me);
@@ -11355,6 +12321,7 @@ var Actions = {
     request: object({ clientKey, code: codeInput, eventSeq: number2().int().min(0) }),
     response: object({ room: roomViewSchema }),
     async handler(ctx, args) {
+      await requireAccount(ctx, args.clientKey);
       const me = identityKey(ctx, args.clientKey);
       const { row, state } = await loadRoom(ctx, args.code);
       const current = state.players[state.turn];
@@ -11373,6 +12340,7 @@ var Actions = {
     request: object({ clientKey, code: codeInput, eventSeq: number2().int().min(0) }),
     response: object({ room: roomViewSchema }),
     async handler(ctx, args) {
+      await requireAccount(ctx, args.clientKey);
       const me = identityKey(ctx, args.clientKey);
       const { row, state } = await loadRoom(ctx, args.code);
       if (state.phase === "playing" && state.turnDeadline !== null && Date.now() > state.turnDeadline && state.eventSeq === args.eventSeq) {
@@ -11387,6 +12355,7 @@ var Actions = {
     request: object({ clientKey, code: codeInput, text: string2().trim().min(1).max(300) }),
     response: object({ room: roomViewSchema }),
     async handler(ctx, args) {
+      await requireAccount(ctx, args.clientKey);
       const me = identityKey(ctx, args.clientKey);
       const { row, state } = await loadRoom(ctx, args.code);
       const sender = state.players.find((p) => p.key === me) ?? state.spectators.find((s) => s.key === me);
@@ -11412,6 +12381,7 @@ var Actions = {
     request: object({ clientKey, code: codeInput, emoji: _enum(ALL_REACTIONS) }),
     response: object({ room: roomViewSchema }),
     async handler(ctx, args) {
+      await requireAccount(ctx, args.clientKey);
       const me = identityKey(ctx, args.clientKey);
       const { row, state } = await loadRoom(ctx, args.code);
       const sender = state.players.find((p) => p.key === me) ?? state.spectators.find((s) => s.key === me);
@@ -11437,6 +12407,7 @@ var Actions = {
     request: object({ clientKey, code: codeInput, gifId: _enum(GIF_IDS) }),
     response: object({ room: roomViewSchema }),
     async handler(ctx, args) {
+      await requireAccount(ctx, args.clientKey);
       const me = identityKey(ctx, args.clientKey);
       const { row, state } = await loadRoom(ctx, args.code);
       const sender = state.players.find((p) => p.key === me) ?? state.spectators.find((s) => s.key === me);
@@ -11469,6 +12440,7 @@ var Actions = {
     }),
     response: object({ room: roomViewSchema }),
     async handler(ctx, args) {
+      await requireAccount(ctx, args.clientKey);
       const me = identityKey(ctx, args.clientKey);
       const { row, state } = await loadRoom(ctx, args.code);
       const sender = state.players.find((p) => p.key === me) ?? state.spectators.find((s) => s.key === me);
@@ -11526,6 +12498,7 @@ var Actions = {
       room: roomViewSchema.nullable()
     }),
     async handler(ctx, args) {
+      await requireAccount(ctx, args.clientKey);
       const me = identityKey(ctx, args.clientKey);
       let bytes;
       try {
@@ -11588,6 +12561,7 @@ var Actions = {
     request: object({ clientKey, code: codeInput.optional() }),
     response: object({ room: roomViewSchema.nullable() }),
     async handler(ctx, args) {
+      await requireAccount(ctx, args.clientKey);
       const me = identityKey(ctx, args.clientKey);
       const db = ctx.db();
       await db.update(playerProfiles).set({ avatarKey: null, updatedAt: new Date }).where(eq(playerProfiles.identityKey, me));
@@ -11675,10 +12649,24 @@ var Actions = {
       avatarKey: avatarKeyInput,
       title: string2().trim().min(1).max(40).default("UNO টুর্নামেন্ট"),
       size: union2([literal(2), literal(3), literal(4)]).default(4),
-      bestOf: union2([literal(1), literal(3), literal(5)]).default(3)
+      bestOf: union2([literal(1), literal(3), literal(5)]).default(3),
+      format: _enum(["duel", "ffa"]).default("duel"),
+      pointGameWin: number2().int().min(1).max(1000).default(10),
+      pointSeriesWin: number2().int().min(0).max(1000).default(15),
+      pointChampion: number2().int().min(0).max(1e4).default(100),
+      pointStreak2: number2().int().min(0).max(1000).default(5),
+      pointStreak3: number2().int().min(0).max(1000).default(10),
+      pointComeback: number2().int().min(0).max(1000).default(10),
+      pointSweep: number2().int().min(0).max(1000).default(10),
+      pointMvp: number2().int().min(0).max(1000).default(10),
+      pointPlace2: number2().int().min(0).max(1000).default(5),
+      pointPlace3: number2().int().min(0).max(1000).default(2),
+      pointPlace4: number2().int().min(0).max(1000).default(0)
     }),
     response: object({ code: string2(), tournament: tournamentViewSchema }),
     async handler(ctx, args) {
+      await requireAccount(ctx, args.clientKey);
+      await requireAccount(ctx, args.clientKey);
       const me = identityKey(ctx, args.clientKey);
       const db = ctx.db();
       const photoKey = await validAvatarKey(ctx, args.avatarKey);
@@ -11700,6 +12688,20 @@ var Actions = {
         champion: null,
         lastBotAdvance: 0,
         bestOf: args.size === 2 ? 5 : args.bestOf,
+        format: args.size === 2 ? "duel" : args.format,
+        pointRules: {
+          gameWin: args.pointGameWin,
+          seriesWin: args.pointSeriesWin,
+          championBonus: args.pointChampion,
+          streak2: args.pointStreak2,
+          streak3: args.pointStreak3,
+          comeback: args.pointComeback,
+          sweep: args.pointSweep,
+          mvp: args.pointMvp,
+          place2: args.pointPlace2,
+          place3: args.pointPlace3,
+          place4: args.pointPlace4
+        },
         bonusAwarded: false,
         stage: 0
       };
@@ -11749,6 +12751,7 @@ var Actions = {
     }),
     response: object({ code: string2(), tournament: tournamentViewSchema }),
     async handler(ctx, args) {
+      await requireAccount(ctx, args.clientKey);
       const me = identityKey(ctx, args.clientKey);
       const { row, t } = await loadTournament(ctx, args.code);
       const photoKey = await validAvatarKey(ctx, args.avatarKey);
@@ -11781,6 +12784,7 @@ var Actions = {
     request: object({ clientKey, code: codeInput }),
     response: object({ tournament: tournamentViewSchema }),
     async handler(ctx, args) {
+      await requireAccount(ctx, args.clientKey);
       const me = identityKey(ctx, args.clientKey);
       const { row, t } = await loadTournament(ctx, args.code);
       if (row.hostKey !== me)
@@ -11812,6 +12816,7 @@ var Actions = {
     }),
     response: object({ tournament: tournamentViewSchema }),
     async handler(ctx, args) {
+      await requireAccount(ctx, args.clientKey);
       const me = identityKey(ctx, args.clientKey);
       const { row, t } = await loadTournament(ctx, args.code);
       if (row.hostKey !== me)
@@ -11833,6 +12838,7 @@ var Actions = {
     request: object({ clientKey, code: codeInput }),
     response: object({ tournament: tournamentViewSchema }),
     async handler(ctx, args) {
+      await requireAccount(ctx, args.clientKey);
       const me = identityKey(ctx, args.clientKey);
       const { row, t } = await loadTournament(ctx, args.code);
       if (row.hostKey !== me)
@@ -11842,7 +12848,24 @@ var Actions = {
       if (t.entrants.length < t.size)
         throw new Error(`আগে সব সিট ভরো (${t.entrants.length}/${t.size}) — বট যোগ করতে পারো`);
       t.entrants = shuffle(t.entrants);
-      t.matches = buildMatches(t.size, t.entrants);
+      t.matches = t.format === "ffa" ? [
+        {
+          id: "ffa0",
+          round: 0,
+          slot: 0,
+          a: 0,
+          b: 1,
+          winner: null,
+          roomCode: null,
+          status: "ready",
+          winsA: 0,
+          winsB: 0,
+          stage: 0,
+          history: [],
+          placements: [],
+          powerAll: []
+        }
+      ] : buildMatches(t.size, t.entrants);
       t.phase = "playing";
       await saveTournament(ctx, row, t);
       try {
@@ -11856,6 +12879,7 @@ var Actions = {
     request: object({ clientKey, code: codeInput, matchId: string2().min(1).max(20) }),
     response: object({ code: string2(), room: roomViewSchema }),
     async handler(ctx, args) {
+      await requireAccount(ctx, args.clientKey);
       const me = identityKey(ctx, args.clientKey);
       const { row: tRow, t } = await loadTournament(ctx, args.code);
       const match = t.matches.find((m) => m.id === args.matchId);
@@ -11866,6 +12890,17 @@ var Actions = {
       if (match.a === null || match.b === null)
         throw new Error("প্রতিপক্ষ এখনো ঠিক হয়নি");
       const myEntrant = t.entrants.findIndex((e) => e.key === me);
+      if (t.format === "ffa") {
+        if (myEntrant < 0 && tRow.hostKey !== me)
+          throw new Error("এটা তোমার ম্যাচ না");
+        const { row, state } = await ensureFfaRoom(ctx, tRow, t, match);
+        if (markTournamentEntered(state, me)) {
+          try {
+            await saveRoom(ctx, row, state);
+          } catch {}
+        }
+        return { code: row.code, room: await roomView(ctx, row, state, me) };
+      }
       if (myEntrant !== match.a && myEntrant !== match.b && tRow.hostKey !== me)
         throw new Error("এটা তোমার ম্যাচ না");
       if (myEntrant !== match.a && myEntrant !== match.b && !match.roomCode)
@@ -11904,6 +12939,8 @@ var Actions = {
     request: object({ clientKey, code: codeInput }),
     response: object({ tournament: tournamentViewSchema }),
     async handler(ctx, args) {
+      await requireAccount(ctx, args.clientKey);
+      await requireAccount(ctx, args.clientKey);
       const me = identityKey(ctx, args.clientKey);
       const { row, t } = await loadTournament(ctx, args.code);
       if (row.hostKey !== me)
@@ -11911,7 +12948,24 @@ var Actions = {
       if (t.phase !== "finished")
         throw new Error("টুর্নামেন্ট শেষ হলেই rematch হবে");
       t.entrants = shuffle(t.entrants);
-      t.matches = buildMatches(t.size, t.entrants);
+      t.matches = t.format === "ffa" ? [
+        {
+          id: "ffa0",
+          round: 0,
+          slot: 0,
+          a: 0,
+          b: 1,
+          winner: null,
+          roomCode: null,
+          status: "ready",
+          winsA: 0,
+          winsB: 0,
+          stage: 0,
+          history: [],
+          placements: [],
+          powerAll: []
+        }
+      ] : buildMatches(t.size, t.entrants);
       t.champion = null;
       t.bonusAwarded = false;
       t.stage = 0;
@@ -11977,6 +13031,7 @@ var Actions = {
       }))
     }),
     async handler(ctx, args) {
+      await requireAccount(ctx, args.clientKey);
       const me = identityKey(ctx, args.clientKey);
       const { row, state } = await loadRoom(ctx, args.code);
       const seat = voiceSeatFor(state, me);
@@ -12016,6 +13071,7 @@ var Actions = {
     }),
     response: object({ ok: boolean2() }),
     async handler(ctx, args) {
+      await requireAccount(ctx, args.clientKey);
       const me = identityKey(ctx, args.clientKey);
       if (!isAllowedPushEndpoint(args.endpoint))
         throw new Error("এই ডিভাইসে নোটিফিকেশন চালু করা গেল না");
@@ -12044,6 +13100,7 @@ var Actions = {
     request: object({ clientKey, endpoint: string2().url().max(600) }),
     response: object({ ok: boolean2() }),
     async handler(ctx, args) {
+      await requireAccount(ctx, args.clientKey);
       const me = identityKey(ctx, args.clientKey);
       const db = ctx.db();
       await db.delete(pushSubscriptions).where(and(eq(pushSubscriptions.identityKey, me), eq(pushSubscriptions.endpoint, args.endpoint)));
@@ -12058,6 +13115,7 @@ var Actions = {
     }),
     response: object({ ok: boolean2() }),
     async handler(ctx, args) {
+      await requireAccount(ctx, args.clientKey);
       const me = identityKey(ctx, args.clientKey);
       const db = ctx.db();
       const existing = await db.select().from(fcmTokens).where(eq(fcmTokens.token, args.token)).limit(1);
@@ -12081,10 +13139,30 @@ var Actions = {
     }),
     response: object({ ok: boolean2() }),
     async handler(ctx, args) {
+      await requireAccount(ctx, args.clientKey);
       const me = identityKey(ctx, args.clientKey);
       const db = ctx.db();
       await db.delete(fcmTokens).where(and(eq(fcmTokens.identityKey, me), eq(fcmTokens.token, args.token)));
       return { ok: true };
+    }
+  }),
+  keepRenderAwake: defineAction({
+    description: "Pings the public Render deployment of this game so the free-tier service never sleeps and players never see Render's APPLICATION LOADING / SERVICE WAKING UP page. Scheduled every 10 minutes; harmless no-op elsewhere.",
+    request: object({}),
+    response: object({ ok: boolean2(), status: number2() }),
+    async handler() {
+      try {
+        const controller = new AbortController;
+        const timer = setTimeout(() => controller.abort(), 25000);
+        try {
+          const response = await fetch("https://uno-multiplayer-fimr.onrender.com/", { signal: controller.signal });
+          return { ok: response.ok, status: response.status };
+        } finally {
+          clearTimeout(timer);
+        }
+      } catch {
+        return { ok: false, status: 0 };
+      }
     }
   }),
   getAccountConfig: defineAction({
@@ -12099,19 +13177,24 @@ var Actions = {
         email: string2(),
         name: string2(),
         picture: string2().nullable()
-      }).nullable()
+      }).nullable(),
+      usernameAccount: object({ username: string2() }).nullable(),
+      isGuest: boolean2()
     }),
     async handler(ctx, args) {
       const me = identityKey(ctx, args.clientKey);
       const db = ctx.db();
       const linked = (await db.select().from(googleAccounts).where(eq(googleAccounts.identityKey, me)).limit(1))[0];
+      const usernameLinked = (await db.select().from(userAccounts).where(eq(userAccounts.identityKey, me)).limit(1))[0];
       const clientId = await googleClientId(ctx);
       return {
         configured: clientId !== null,
         clientId,
         fcmConfigured: await fcmServiceAccount(ctx) !== null,
         isOwner: ctx.viewer?.isOwner === true,
-        account: linked ? { email: linked.email, name: linked.name, picture: linked.picture } : null
+        account: linked ? { email: linked.email, name: linked.name, picture: linked.picture } : null,
+        usernameAccount: usernameLinked ? { username: usernameLinked.username } : null,
+        isGuest: me.startsWith("guest:")
       };
     }
   }),
@@ -12178,6 +13261,81 @@ var Actions = {
       const db = ctx.db();
       await db.delete(googleAccounts).where(eq(googleAccounts.identityKey, me));
       return { ok: true };
+    }
+  }),
+  createUsernameAccount: defineAction({
+    description: "Creates a username + password account (Gmail-free save) linked to this device's guest identity, so all its existing score/friends/profile become the account's. The password is stored only as a salted PBKDF2 hash. Logging in with the same username+password on any phone/browser restores everything.",
+    request: object({
+      clientKey,
+      username: string2().trim().min(3).max(20),
+      password: string2().min(4).max(64)
+    }),
+    response: object({ ok: boolean2(), username: string2() }),
+    async handler(ctx, args) {
+      const me = identityKey(ctx, args.clientKey);
+      if (!me.startsWith("guest:"))
+        throw new Error("এখানে তোমার অ্যাকাউন্ট এমনিতেই সেভ থাকে — username account phone/browser-এ গেম খুলে বানাও");
+      const { username, key } = checkedUsername(args.username);
+      const db = ctx.db();
+      const mine = (await db.select().from(userAccounts).where(eq(userAccounts.identityKey, me)).limit(1))[0];
+      if (mine)
+        throw new Error(`তোমার ইতিমধ্যে @${mine.username} account আছে — ওটা দিয়েই login করো`);
+      const taken = (await db.select().from(userAccounts).where(eq(userAccounts.usernameKey, key)).limit(1))[0];
+      if (taken)
+        throw new Error("এই username অন্য কেউ নিয়েছে — আরেকটা বাছো");
+      await db.insert(userAccounts).values({
+        usernameKey: key,
+        username,
+        identityKey: me,
+        passwordHash: await hashPassword(args.password)
+      });
+      return { ok: true, username };
+    }
+  }),
+  loginUsernameAccount: defineAction({
+    description: "Logs in with username + password and returns the account identity's client key for this device to adopt (score/friends/profile follow). This device's guest data is merged into the account, never dropped. Repeated wrong passwords lock the account for a few minutes.",
+    request: object({
+      clientKey,
+      username: string2().trim().min(3).max(20),
+      password: string2().min(4).max(64)
+    }),
+    response: object({
+      ok: boolean2(),
+      username: string2(),
+      adoptClientKey: string2().nullable()
+    }),
+    async handler(ctx, args) {
+      const me = identityKey(ctx, args.clientKey);
+      if (!me.startsWith("guest:"))
+        throw new Error("এখানে তুমি আগেই account দিয়ে ঢুকে আছো — username login phone/browser-এর জন্য");
+      const { key } = checkedUsername(args.username);
+      const db = ctx.db();
+      const account = (await db.select().from(userAccounts).where(eq(userAccounts.usernameKey, key)).limit(1))[0];
+      const wrong = new Error("Username বা password ভুল — আবার দেখে দাও");
+      if (!account) {
+        await hashPassword(args.password);
+        throw wrong;
+      }
+      const now = Date.now();
+      if (account.lockedUntil && account.lockedUntil.getTime() > now) {
+        const minutes = Math.max(1, Math.ceil((account.lockedUntil.getTime() - now) / 60000));
+        throw new Error(`অনেকবার ভুল password হয়েছে — ${minutes} মিনিট পরে আবার চেষ্টা করো`);
+      }
+      if (!await verifyPassword(args.password, account.passwordHash)) {
+        const failed = account.failedAttempts + 1;
+        await db.update(userAccounts).set({
+          failedAttempts: failed >= 5 ? 0 : failed,
+          lockedUntil: failed >= 5 ? new Date(now + 5 * 60000) : account.lockedUntil,
+          updatedAt: new Date
+        }).where(eq(userAccounts.usernameKey, key));
+        throw wrong;
+      }
+      await db.update(userAccounts).set({ failedAttempts: 0, lockedUntil: null, updatedAt: new Date }).where(eq(userAccounts.usernameKey, key));
+      if (account.identityKey === me)
+        return { ok: true, username: account.username, adoptClientKey: null };
+      await mergeIdentityInto(ctx, me, account.identityKey);
+      const adoptClientKey = account.identityKey.startsWith("guest:") ? account.identityKey.slice("guest:".length) : null;
+      return { ok: true, username: account.username, adoptClientKey };
     }
   }),
   setGoogleClientId: defineAction({
@@ -12375,6 +13533,7 @@ var Actions = {
       status: _enum(["pending", "accepted"])
     }),
     async handler(ctx, args) {
+      await requireAccount(ctx, args.clientKey);
       const me = identityKey(ctx, args.clientKey);
       const target = await profileByPublicId(ctx, args.publicId);
       if (target.identityKey === me)
@@ -12416,6 +13575,7 @@ var Actions = {
     }),
     response: object({ ok: boolean2() }),
     async handler(ctx, args) {
+      await requireAccount(ctx, args.clientKey);
       const me = identityKey(ctx, args.clientKey);
       const target = await profileByPublicId(ctx, args.publicId);
       const db = ctx.db();
@@ -12437,6 +13597,7 @@ var Actions = {
     request: object({ clientKey, publicId: string2().min(4).max(20) }),
     response: object({ ok: boolean2() }),
     async handler(ctx, args) {
+      await requireAccount(ctx, args.clientKey);
       const me = identityKey(ctx, args.clientKey);
       const target = await profileByPublicId(ctx, args.publicId);
       const db = ctx.db();
@@ -12454,6 +13615,7 @@ var Actions = {
     }),
     response: object({ ok: boolean2() }),
     async handler(ctx, args) {
+      await requireAccount(ctx, args.clientKey);
       const me = identityKey(ctx, args.clientKey);
       const target = await profileByPublicId(ctx, args.publicId);
       const relations = await relationsFor(ctx, me, [target.identityKey]);
@@ -12513,6 +13675,7 @@ var Actions = {
       room: roomViewSchema.nullable()
     }),
     async handler(ctx, args) {
+      await requireAccount(ctx, args.clientKey);
       const me = identityKey(ctx, args.clientKey);
       const db = ctx.db();
       const rows = await db.select().from(gameInvites).where(and(eq(gameInvites.id, args.inviteId), eq(gameInvites.toKey, me), eq(gameInvites.status, "pending"))).limit(1);
@@ -12659,6 +13822,7 @@ var Actions = {
       })
     }),
     async handler(ctx, args) {
+      await requireAccount(ctx, args.clientKey);
       const me = identityKey(ctx, args.clientKey);
       const target = await profileByPublicId(ctx, args.publicId);
       const relations = await relationsFor(ctx, me, [target.identityKey]);
@@ -12690,6 +13854,434 @@ var Actions = {
           at: row.createdAt.getTime()
         }
       };
+    }
+  }),
+  getStore: defineAction({
+    description: "Returns the XP store: spendable XP balance (auto-granted for games/wins since last visit, easier earning), owned/equipped items, tickets, daily claim state.",
+    request: object({ clientKey }),
+    response: object({
+      balance: number2(),
+      owned: array(string2()),
+      equipped: record(string2(), string2()),
+      tickets: number2(),
+      dailyClaimed: boolean2(),
+      dailyStreak: number2(),
+      dailyNextStreak: number2(),
+      doubleActive: boolean2(),
+      granted: number2(),
+      coins: number2(),
+      seasonXp: number2(),
+      claimedTiers: array(string2())
+    }),
+    async handler(ctx, args) {
+      const me = identityKey(ctx, args.clientKey);
+      const w = await loadWallet(ctx, me);
+      return walletView(w);
+    }
+  }),
+  getStoreV2: defineAction({
+    description: "Returns the saved Store V2 state for this player plus the game wallet (coins, XP, tickets, owned, equipped) to seed/merge it.",
+    request: object({ clientKey }),
+    response: object({
+      state: string2().nullable(),
+      coins: number2(),
+      balance: number2(),
+      tickets: number2(),
+      seasonXp: number2(),
+      owned: array(string2()),
+      equipped: record(string2(), string2()),
+      dailyClaimed: boolean2(),
+      dailyStreak: number2(),
+      dailyNextStreak: number2()
+    }),
+    async handler(ctx, args) {
+      const me = identityKey(ctx, args.clientKey);
+      const w = await loadWallet(ctx, me);
+      const db = ctx.db();
+      const row = (await db.select().from(serverConfig).where(eq(serverConfig.key, `store-v2:${me}`)).limit(1))[0];
+      const unlimited = w.redeemed.includes("v2:freeallcode");
+      const MAX = 999999999;
+      return {
+        state: row?.value ?? null,
+        coins: unlimited ? MAX : w.coins,
+        balance: unlimited ? MAX : w.balance,
+        tickets: unlimited ? MAX : w.tickets,
+        seasonXp: unlimited ? MAX : w.seasonXp,
+        owned: w.owned,
+        equipped: w.equipped,
+        dailyClaimed: dailyRewardState(w).claimedToday,
+        dailyStreak: w.dailyStreak,
+        dailyNextStreak: dailyRewardState(w).nextStreak
+      };
+    }
+  }),
+  saveStoreV2: defineAction({
+    description: "Saves the Store V2 state for this player and syncs coins/XP/tickets/season XP plus mapped owned/equipped items into the game wallet.",
+    request: object({
+      clientKey,
+      state: string2().max(400000),
+      coins: number2().int().min(0).max(999999999),
+      xp: number2().int().min(0).max(999999999),
+      tickets: number2().int().min(0).max(999999999),
+      seasonXp: number2().int().min(0).max(999999999),
+      owned: array(string2().max(60)).max(500),
+      equipped: record(string2().max(40), string2().max(60))
+    }),
+    response: object({ ok: boolean2() }),
+    async handler(ctx, args) {
+      const me = identityKey(ctx, args.clientKey);
+      const db = ctx.db();
+      const key = `store-v2:${me}`;
+      const w = await loadWallet(ctx, me);
+      const prevRow = (await db.select().from(serverConfig).where(eq(serverConfig.key, key)).limit(1))[0];
+      let prev = null;
+      try {
+        prev = prevRow ? JSON.parse(prevRow.value) : null;
+      } catch {
+        prev = null;
+      }
+      const first = !prev;
+      const unlimited = w.redeemed.includes("v2:freeallcode");
+      const MAX = 999999999;
+      const capCoins = unlimited ? MAX : first ? w.coins + 33000 : (prev?.coins ?? w.coins) + 11000;
+      const capXp = unlimited ? MAX : first ? w.balance + 12000 : (prev?.xp ?? w.balance) + 11000;
+      const capTickets = unlimited ? MAX : first ? w.tickets + 35 : (prev?.tickets ?? w.tickets) + 15;
+      const coins = Math.min(args.coins, capCoins);
+      const xp = Math.min(args.xp, capXp);
+      const tickets = Math.min(args.tickets, capTickets);
+      let state = args.state;
+      try {
+        const parsed = JSON.parse(state);
+        parsed.coins = coins;
+        parsed.xp = xp;
+        parsed.tickets = tickets;
+        const prevGems = typeof prev?.gems === "number" ? prev.gems : 500;
+        parsed.gems = Math.min(typeof parsed.gems === "number" ? parsed.gems : 0, unlimited ? MAX : first ? 1500 : prevGems + 1000);
+        if (unlimited)
+          parsed.seasonXp = MAX;
+        state = JSON.stringify(parsed);
+      } catch {}
+      await db.insert(serverConfig).values({ key, value: state }).onConflictDoUpdate({ target: serverConfig.key, set: { value: state } });
+      w.coins = coins;
+      w.balance = xp;
+      w.tickets = tickets;
+      w.seasonXp = unlimited ? MAX : Math.max(w.seasonXp, Math.min(args.seasonXp, w.seasonXp + 5000));
+      const valid = new Set(STORE_ITEMS.map((i) => i.id));
+      const already = new Set(w.owned);
+      const equippedIds = Object.values(args.equipped).filter((id) => id && valid.has(id) && args.owned.includes(id) && !already.has(id));
+      const rest = [...new Set(args.owned.filter((id) => valid.has(id) && !already.has(id) && !equippedIds.includes(id)))].slice(0, 4);
+      const additions = [...new Set([...equippedIds, ...rest])];
+      w.owned = [...w.owned, ...additions];
+      const ownedNow = new Set(w.owned);
+      for (const [slot, itemId] of Object.entries(args.equipped)) {
+        if (itemId && valid.has(itemId) && ownedNow.has(itemId))
+          w.equipped[slot] = itemId;
+      }
+      await saveWallet(ctx, w);
+      return { ok: true };
+    }
+  }),
+  redeemStoreV2Code: defineAction({
+    description: "Validates a Store V2 gift/redeem code server-side (codes never ship in the client) and marks it redeemed once per player.",
+    request: object({ clientKey, code: string2().min(1).max(40) }),
+    response: object({
+      ok: boolean2(),
+      already: boolean2(),
+      coins: number2(),
+      xp: number2(),
+      tickets: number2(),
+      unlimited: boolean2()
+    }),
+    async handler(ctx, args) {
+      const me = identityKey(ctx, args.clientKey);
+      const code = args.code.trim().toLowerCase();
+      const REDEEM_CODES = {
+        token10k: { coins: 1e4, xp: 0, tickets: 0 },
+        xp10k: { coins: 0, xp: 1e4, tickets: 0 },
+        ticket10: { coins: 0, xp: 0, tickets: 10 },
+        gold5000: { coins: 5000, xp: 0, tickets: 0 },
+        coin5000: { coins: 5000, xp: 0, tickets: 0 },
+        token5000: { coins: 5000, xp: 0, tickets: 0 },
+        rich5000: { coins: 5000, xp: 0, tickets: 0 },
+        bonus5000: { coins: 5000, xp: 0, tickets: 0 },
+        xp5000: { coins: 0, xp: 5000, tickets: 0 },
+        level5000: { coins: 0, xp: 5000, tickets: 0 },
+        star5000: { coins: 0, xp: 5000, tickets: 0 },
+        proxp5000: { coins: 0, xp: 5000, tickets: 0 },
+        mega5000: { coins: 0, xp: 5000, tickets: 0 },
+        tour5: { coins: 1000, xp: 0, tickets: 5 },
+        cup5: { coins: 1000, xp: 0, tickets: 5 },
+        arena5: { coins: 1000, xp: 0, tickets: 5 },
+        champ5: { coins: 1000, xp: 0, tickets: 5 },
+        league5: { coins: 1000, xp: 0, tickets: 5 },
+        fire2000: { coins: 2000, xp: 500, tickets: 0 },
+        ice2000: { coins: 2000, xp: 500, tickets: 0 },
+        neon2000: { coins: 2000, xp: 500, tickets: 0 },
+        galaxy2000: { coins: 2000, xp: 500, tickets: 0 },
+        dragon2000: { coins: 2000, xp: 500, tickets: 0 },
+        royal2000: { coins: 2000, xp: 500, tickets: 0 },
+        cyber2000: { coins: 2000, xp: 500, tickets: 0 },
+        anime2000: { coins: 2000, xp: 500, tickets: 0 },
+        matrix2000: { coins: 2000, xp: 500, tickets: 0 },
+        sakura2000: { coins: 2000, xp: 500, tickets: 0 },
+        win1000: { coins: 500, xp: 1000, tickets: 0 },
+        king1000: { coins: 500, xp: 1000, tickets: 0 },
+        ace1000: { coins: 500, xp: 1000, tickets: 0 },
+        hero1000: { coins: 500, xp: 1000, tickets: 0 },
+        boss1000: { coins: 500, xp: 1000, tickets: 0 },
+        luck1000: { coins: 500, xp: 1000, tickets: 0 },
+        fast1000: { coins: 500, xp: 1000, tickets: 0 },
+        cool1000: { coins: 500, xp: 1000, tickets: 0 },
+        top1000: { coins: 500, xp: 1000, tickets: 0 },
+        vip1000: { coins: 500, xp: 1000, tickets: 0 },
+        play501: { coins: 500, xp: 200, tickets: 1 },
+        fun502: { coins: 500, xp: 200, tickets: 1 },
+        joy503: { coins: 500, xp: 200, tickets: 1 },
+        card504: { coins: 500, xp: 200, tickets: 1 },
+        deck505: { coins: 500, xp: 200, tickets: 1 },
+        hand506: { coins: 500, xp: 200, tickets: 1 },
+        turn507: { coins: 500, xp: 200, tickets: 1 },
+        skip508: { coins: 500, xp: 200, tickets: 1 },
+        draw509: { coins: 500, xp: 200, tickets: 1 },
+        wild510: { coins: 500, xp: 200, tickets: 1 },
+        plus511: { coins: 500, xp: 200, tickets: 1 },
+        zero512: { coins: 500, xp: 200, tickets: 1 }
+      };
+      const legacy = code === "mygift" || code === "141162";
+      const freeAll = code === "freeallcode";
+      const MAX = 999999999;
+      const reward = freeAll ? { coins: MAX, xp: MAX, tickets: MAX } : legacy ? { coins: 1000, xp: 1e4, tickets: 10 } : REDEEM_CODES[code];
+      if (!reward)
+        return { ok: false, already: false, coins: 0, xp: 0, tickets: 0, unlimited: false };
+      const flag = legacy ? "v2-gift" : `v2:${code}`;
+      const w = await loadWallet(ctx, me);
+      if (w.redeemed.includes(flag))
+        return { ok: false, already: true, coins: 0, xp: 0, tickets: 0, unlimited: freeAll };
+      w.redeemed = [...w.redeemed, flag];
+      if (freeAll) {
+        w.coins = MAX;
+        w.balance = MAX;
+        w.tickets = MAX;
+        w.seasonXp = MAX;
+      }
+      await saveWallet(ctx, w);
+      return { ok: true, already: false, ...reward, unlimited: freeAll };
+    }
+  }),
+  claimDailyXp: defineAction({
+    description: "Claims today's daily login reward from the Store page 7-day streak calendar (XP + coins, tickets on Day 5/7; season pass doubles XP+coins, double XP doubles XP).",
+    request: object({ clientKey }),
+    response: object({
+      balance: number2(),
+      claimed: number2(),
+      claimedCoins: number2(),
+      claimedTickets: number2(),
+      coins: number2(),
+      tickets: number2(),
+      streak: number2()
+    }),
+    async handler(ctx, args) {
+      const me = identityKey(ctx, args.clientKey);
+      const w = await loadWallet(ctx, me);
+      const state = dailyRewardState(w);
+      if (state.claimedToday)
+        throw new Error("আজকের daily reward নেওয়া হয়ে গেছে, কাল আবার পাবে");
+      let xp = state.reward.xp;
+      let coins = state.reward.coins;
+      const tickets = state.reward.tickets;
+      if (w.owned.includes("season-pass")) {
+        xp *= 2;
+        coins *= 2;
+      }
+      if (w.doubleUntil && w.doubleUntil.getTime() > Date.now())
+        xp *= 2;
+      w.balance += xp;
+      w.coins += coins;
+      w.tickets += tickets;
+      w.seasonXp += 20;
+      w.dailyStreak = state.nextStreak;
+      w.dailyClaimDay = state.today;
+      await saveWallet(ctx, w);
+      return {
+        balance: w.balance,
+        claimed: xp,
+        claimedCoins: coins,
+        claimedTickets: tickets,
+        coins: w.coins,
+        tickets: w.tickets,
+        streak: w.dailyStreak
+      };
+    }
+  }),
+  buyStoreItem: defineAction({
+    description: "Buys a store item with XP. Lucky draw and mystery box grant a random reward; double XP activates 24h; tournament ticket adds a ticket.",
+    request: object({ clientKey, itemId: string2().min(1).max(40), qty: number2().int().min(1).max(10).optional() }),
+    response: object({
+      balance: number2(),
+      owned: array(string2()),
+      tickets: number2(),
+      reward: string2().nullable()
+    }),
+    async handler(ctx, args) {
+      const me = identityKey(ctx, args.clientKey);
+      const found = STORE_ITEMS.find((i) => i.id === args.itemId);
+      if (!found)
+        throw new Error("এই item store-এ নেই");
+      const item = { ...found };
+      const w = await loadWallet(ctx, me);
+      if (item.kind === "own" && w.owned.includes(item.id))
+        throw new Error("এটা আগেই কেনা আছে");
+      const packPrices = {
+        "tournament-ticket": { 1: 200, 3: 500, 5: 750, 10: 1300 },
+        "double-xp": { 1: 250, 2: 450, 3: 1000, 4: 2500 }
+      };
+      const packQty = args.qty ?? 1;
+      const packPrice = packPrices[item.id]?.[packQty];
+      if (packPrice !== undefined)
+        item.price = packPrice;
+      const coinPrefixes = ["card-skin", "frame", "board", "win-fx", "name-color", "gif-pack", "title", "profile-bg", "pet", "anim-avatar", "room-deco", "plus4-fx", "vip", "custom-card"];
+      const payCoins = item.id === "tournament-ticket" || item.id === "double-xp" || item.id === "mystery-box" || item.id === "season-pass" || coinPrefixes.some((p) => item.id.startsWith(p + "-"));
+      if (payCoins) {
+        if (w.coins < item.price)
+          throw new Error(`কয়েন কম আছে — লাগবে ${item.price}, তোমার আছে ${w.coins}`);
+        w.coins -= item.price;
+      } else {
+        if (w.balance < item.price)
+          throw new Error(`XP কম আছে — লাগবে ${item.price}, তোমার আছে ${w.balance}`);
+        w.balance -= item.price;
+      }
+      let reward = null;
+      if (item.id === "double-xp") {
+        const mins = [30, 60, 180, 1440][packQty - 1] ?? 30;
+        w.doubleUntil = new Date(Date.now() + mins * 60 * 1000);
+        reward = `Double XP চালু (${mins} মিনিট)`;
+      } else if (item.id === "tournament-ticket") {
+        w.tickets += packQty;
+        reward = `Tournament ticket +${packQty} (মোট ${w.tickets})`;
+      } else if (item.id === "lucky-draw") {
+        const prizes = ["50 XP", "500 কয়েন", "100 XP", "1 টিকিট", "250 XP", "1000 কয়েন", "700 XP", "150 XP"];
+        const idx = Math.floor(Math.random() * prizes.length);
+        const label = prizes[idx] ?? "50 XP";
+        if (label.endsWith("XP"))
+          w.balance += parseInt(label, 10);
+        else if (label.endsWith("কয়েন"))
+          w.coins += parseInt(label, 10);
+        else
+          w.tickets += 1;
+        reward = `Lucky draw-এ ${label} পেলে!`;
+      } else if (item.id === "mystery-box") {
+        const pool = STORE_ITEMS.filter((i) => i.kind === "own" && !w.owned.includes(i.id));
+        if (pool.length) {
+          const got = pool[Math.floor(Math.random() * pool.length)];
+          if (got) {
+            w.owned.push(got.id);
+            reward = `Mystery box-এ পেলে: ${got.name}`;
+          }
+        } else {
+          w.balance += 500;
+          reward = "সব item কেনা আছে, তাই 500 XP ফেরত পেলে";
+        }
+      } else {
+        w.owned.push(item.id);
+        reward = `${item.name} কেনা হয়েছে`;
+      }
+      await saveWallet(ctx, w);
+      return { balance: w.balance, owned: w.owned, tickets: w.tickets, reward };
+    }
+  }),
+  equipStoreItem: defineAction({
+    description: "Equips or unequips an owned store item in its slot.",
+    request: object({ clientKey, itemId: string2().min(1).max(40), setOnly: boolean2().optional() }),
+    response: object({ equipped: record(string2(), string2()) }),
+    async handler(ctx, args) {
+      const me = identityKey(ctx, args.clientKey);
+      const item = STORE_ITEMS.find((i) => i.id === args.itemId);
+      if (!item)
+        throw new Error("এই item store-এ নেই");
+      const w = await loadWallet(ctx, me);
+      if (!w.owned.includes(item.id))
+        throw new Error("আগে item-টা কিনতে হবে");
+      if (!args.setOnly && w.equipped[item.slot] === item.id)
+        delete w.equipped[item.slot];
+      else
+        w.equipped[item.slot] = item.id;
+      await saveWallet(ctx, w);
+      return { equipped: w.equipped };
+    }
+  }),
+  shareXp: defineAction({
+    description: "Shares XP with a friend by their player ID (publicId). Deducts from the sender and credits the friend, recorded in xp_transfers.",
+    request: object({
+      clientKey,
+      toPublicId: string2().min(3).max(30),
+      amount: number2().int().min(10).max(1e5)
+    }),
+    response: object({ balance: number2(), toName: string2() }),
+    async handler(ctx, args) {
+      const me = identityKey(ctx, args.clientKey);
+      const db = ctx.db();
+      const target = (await db.select().from(playerProfiles).where(eq(playerProfiles.publicId, args.toPublicId.trim().toUpperCase())).limit(1))[0];
+      if (!target)
+        throw new Error("এই ID-র player পাওয়া যায়নি");
+      if (target.identityKey === me)
+        throw new Error("নিজেকে XP share করা যাবে না");
+      const w = await loadWallet(ctx, me);
+      if (w.balance < args.amount)
+        throw new Error(`XP কম আছে — তোমার আছে ${w.balance}`);
+      w.balance -= args.amount;
+      await saveWallet(ctx, w);
+      const tw = await loadWallet(ctx, target.identityKey);
+      tw.balance += args.amount;
+      await saveWallet(ctx, tw);
+      await db.insert(xpTransfers).values({
+        fromKey: me,
+        toKey: target.identityKey,
+        amount: args.amount
+      });
+      return { balance: w.balance, toName: target.name };
+    }
+  }),
+  claimSeasonTier: defineAction({
+    description: "Claims a season-pass tier reward (free coins or premium XP) once season XP reaches the tier.",
+    request: object({ clientKey, tier: number2().int().min(1).max(10), premium: boolean2() }),
+    response: object({ balance: number2(), coins: number2(), claimed: string2() }),
+    handler: async (ctx, args) => {
+      const w = await loadWallet(ctx, identityKey(ctx, args.clientKey));
+      if (w.seasonXp < args.tier * 100)
+        throw new Error(`এই ধাপে ${args.tier * 100} season XP লাগবে, তোমার আছে ${w.seasonXp}`);
+      if (args.premium && !w.owned.includes("season-pass"))
+        throw new Error("Premium ধাপে Season pass লাগবে");
+      const id = `tier:${args.premium ? "p" : "f"}${args.tier}`;
+      if (w.redeemed.includes(id))
+        throw new Error("এই ধাপের পুরস্কার আগেই নিয়েছ");
+      w.redeemed.push(id);
+      if (args.premium)
+        w.balance += args.tier * 50;
+      else
+        w.coins += args.tier * 100;
+      await saveWallet(ctx, w);
+      ctx.invalidateQueries();
+      return { balance: w.balance, coins: w.coins, claimed: id };
+    }
+  }),
+  redeemCode: defineAction({
+    description: "Redeems a promo code for free XP. Each account can redeem a code only once.",
+    request: object({ clientKey, code: string2().min(3).max(30) }),
+    response: object({ balance: number2(), claimed: number2() }),
+    async handler(ctx, args) {
+      const me = identityKey(ctx, args.clientKey);
+      const code = args.code.trim();
+      const REDEEM_CODES = { "141162": 1e4 };
+      const amount = REDEEM_CODES[code];
+      if (!amount)
+        throw new Error("এই code ঠিক নেই");
+      const w = await loadWallet(ctx, me);
+      if (w.redeemed.includes(code))
+        throw new Error("এই code আগেই redeem করা হয়েছে — একবারই পাওয়া যায়");
+      w.redeemed.push(code);
+      w.balance += amount;
+      await saveWallet(ctx, w);
+      return { balance: w.balance, claimed: amount };
     }
   })
 };

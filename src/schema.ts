@@ -195,6 +195,26 @@ export const googleAccounts = sqliteTable("google_accounts", {
     .$defaultFn(() => new Date()),
 });
 
+// Username + password account: the Gmail-free way to save. One
+// username owns one game identity, so logging in on any phone/browser
+// adopts that identity (score, friends, profile follow). The password
+// is stored only as a salted PBKDF2 hash — never plain. Failed
+// logins lock the account briefly (brute-force guard).
+export const userAccounts = sqliteTable("user_accounts", {
+  usernameKey: text("username_key").primaryKey(),
+  username: text("username").notNull(),
+  identityKey: text("identity_key").notNull().unique(),
+  passwordHash: text("password_hash").notNull(),
+  failedAttempts: integer("failed_attempts").notNull().default(0),
+  lockedUntil: integer("locked_until", { mode: "timestamp_ms" }),
+  createdAt: integer("created_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+  updatedAt: integer("updated_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+});
+
 // Per-day results for the daily leaderboard. `day` is the Asia/Dhaka
 // calendar date (YYYY-MM-DD) the round finished on.
 export const dailyStats = sqliteTable(
@@ -214,3 +234,52 @@ export const dailyStats = sqliteTable(
   },
   (t) => [primaryKey({ columns: [t.identityKey, t.day] })],
 );
+
+// Tournament championship trophies: one row per title won, shown on
+// the profile trophy shelf. Unique per (tournament, player) so the
+// champion bonus path can never double-award.
+export const tournamentTrophies = sqliteTable(
+  "tournament_trophies",
+  {
+    identityKey: text("identity_key").notNull(),
+    tournamentCode: text("tournament_code").notNull(),
+    title: text("title").notNull(),
+    points: integer("points").notNull().default(0),
+    createdAt: integer("created_at", { mode: "timestamp_ms" })
+      .notNull()
+      .$defaultFn(() => new Date()),
+  },
+  (t) => [primaryKey({ columns: [t.tournamentCode, t.identityKey] })],
+);
+
+// XP wallet + store: spendable XP balance (separate from level XP),
+// owned/equipped store items, tournament tickets, daily claim and
+// double-XP window. Grants are computed from games/wins deltas.
+export const playerWallet = sqliteTable("player_wallet", {
+  identityKey: text("identity_key").primaryKey(),
+  xpBalance: integer("xp_balance").notNull().default(0),
+  owned: text("owned").notNull().default("[]"),
+  equipped: text("equipped").notNull().default("{}"),
+  tickets: integer("tickets").notNull().default(0),
+  lastGames: integer("last_games").notNull().default(0),
+  lastWins: integer("last_wins").notNull().default(0),
+  dailyClaimDay: text("daily_claim_day"),
+  dailyStreak: integer("daily_streak").notNull().default(0),
+  redeemed: text("redeemed").notNull().default("[]"),
+  coins: integer("coins").notNull().default(500),
+  seasonXp: integer("season_xp").notNull().default(0),
+  doubleUntil: integer("double_until", { mode: "timestamp_ms" }),
+  updatedAt: integer("updated_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+});
+
+export const xpTransfers = sqliteTable("xp_transfers", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  fromKey: text("from_key").notNull(),
+  toKey: text("to_key").notNull(),
+  amount: integer("amount").notNull(),
+  createdAt: integer("created_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+});

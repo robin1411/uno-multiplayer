@@ -88,14 +88,3 @@ Gmail দিয়ে ঢুকলেই সেই data সেখানে চ�
   সার্ভার CORS অনুমতি দেয়, তাই অ্যাপের ভেতরে হোম স্ক্রিনের
   **“APK + ব্রাউজার একসাথে খেলো”** অংশে এই লিংক বসিয়ে যুক্ত হলেই
   ব্রাউজারের খেলোয়াড়দের সাথে একই রুম কোডে খেলা যাবে।
-
-## Secret বসানো (Render dashboard → Environment)
-
-এই zip-এ কোনো secret নেই। নিজে বসাতে হবে:
-
-1. **FIREBASE_SERVICE_ACCOUNT_JSON** — Firebase Admin SDK JSON file-এর
-   পুরো লেখাটা value হিসেবে বসাও (app বন্ধ থাকলে notification-এর জন্য)।
-   এই file কারো সঙ্গে share কোরো না, GitHub-এও তুলো না।
-2. **GOOGLE_CLIENT_ID** — Google Cloud-এর Web OAuth client ID
-   (Gmail sign-in-এর জন্য)। Google Cloud console-এ Authorized
-   JavaScript origins-এ Render-এর https link-টা যোগ করতে হবে।
